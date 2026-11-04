@@ -8,7 +8,7 @@ const epoch=Date.parse('2026-10-29T00:00:00Z');
 
 class Element {
   constructor(tag='div'){
-    this.tagName=tag.toUpperCase();this.children=[];this.dataset={};this.hidden=false;this.text='';this.parentElement=null;
+    this.tagName=tag.toUpperCase();this.children=[];this.dataset={};this.hidden=false;this.disabled=false;this.text='';this.parentElement=null;this.listeners=new Map();
     this.offsetHeight=48;this.offsetWidth=500;this.width=420;this.height=560;
     const names=new Set();
     this.classList={toggle:(name,on)=>{if(on===undefined)on=!names.has(name);if(on)names.add(name);else names.delete(name);},remove:name=>names.delete(name)};
@@ -16,6 +16,9 @@ class Element {
   }
   set textContent(value){this.text=String(value);this.children=[];}
   get textContent(){return this.text+this.children.map(item=>item.textContent).join('');}
+  addEventListener(name,callback){if(!this.listeners.has(name))this.listeners.set(name,[]);this.listeners.get(name).push(callback);}
+  dispatchEvent(event){for(const callback of this.listeners.get(event.type)||[])callback(event);return true;}
+  click(){if(!this.disabled)this.dispatchEvent({type:'click'});}
   append(...items){for(const item of items){item.parentElement=this;this.children.push(item);}}
   prepend(item){item.parentElement=this;this.children.unshift(item);}
   replaceChildren(...items){this.children=[];this.text='';this.append(...items);}
@@ -43,7 +46,7 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
   const clock={now:at},elements=new Map(),selectors=new Map(),listeners=new Map(),timers=new Map(),pending=[];
   let timerId=0;
   const html=fs.readFileSync('wallpaper/index.html','utf8');
-  for(const [,id] of html.matchAll(/\bid="([^"]+)"/g))elements.set(id,new Element(id==='alpaca'||id==='ambient'?'canvas':'div'));
+  for(const [,id] of html.matchAll(/\bid="([^"]+)"/g))elements.set(id,new Element(id==='alpaca'||id==='ambient'?'canvas':id==='ask-alpaca'?'button':'div'));
   elements.get('vram').parentElement=new Element('strong');
   for(const selector of ['main','.report-column','.telemetry-grid .stat-row','.workspace','.telemetry-grid','.session-info','.system-events'])selectors.set(selector,new Element());
   const body=new Element('body');
@@ -148,4 +151,74 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
   hidden.listener.applyUserProperties({personality:{value:'standard'}});
   assert.equal(hidden.state().core.chatterRemainingMs,60000,'a restored page resumes its stored remaining wait');
   console.log('PASS: actual app memory reload, heartbeat and timestamp retention, property mapping, persistence switch, paused countdowns and in-flight request isolation.');
+
+  const requested=await harness(),ask=requested.elements.get('ask-alpaca');
+  assert.equal(ask.disabled,false,'an explicit request need not wait for the automatic idle deadline');
+  ask.click();
+  assert.equal(requested.latest().dataset.kind,'quote','clicking the actual action button displays a quotation');
+  const firstRequested=requested.state().latest;
+  assert.equal(firstRequested.time,requested.clock.now,'manual speech is persisted immediately with its actual time');
+  assert.equal(requested.state().core.recentQuotes.at(-1),firstRequested.text,'manual speech shares the existing repetition memory');
+  assert.equal(requested.state().core.chatterRemainingMs,180000,'a manual request schedules the next automatic idle interval');
+  assert.equal(ask.disabled,true);assert.equal(requested.elements.get('ask-status').dataset.state,'cooldown');
+  const requestedMemory=requested.store.getItem(key),requestedArticle=requested.latest();
+  ask.click();ask.dispatchEvent({type:'click'});
+  assert.equal(requested.latest(),requestedArticle,'both native and dispatched repeat clicks cannot add another report during cooldown');
+  assert.equal(requested.store.getItem(key),requestedMemory,'blocked clicks do not alter stored speech or idle timing');
+  await requested.advance(7999);assert.equal(ask.disabled,true,'cooldown lasts the full eight seconds');
+  await requested.advance(1);assert.equal(ask.disabled,false,'the existing UI timer makes the action available again');
+  ask.click();
+  assert.notEqual(requested.state().latest.text,firstRequested.text,'the next explicit request avoids the recently requested quotation');
+  const secondRequested=requested.latest();
+  requested.listener.applyUserProperties({quotes:{value:false},smalltalk:{value:false}});
+  assert.equal(ask.disabled,true);assert.equal(requested.elements.get('ask-status').dataset.state,'disabled');
+  ask.dispatchEvent({type:'click'});
+  assert.equal(requested.latest(),secondRequested,'disabling both content types also blocks explicitly dispatched clicks');
+  await requested.advance(8000);
+  requested.listener.applyUserProperties({smalltalk:{value:true}});ask.click();
+  assert.equal(requested.latest().dataset.kind,'chatter','the action follows a small-talk-only property selection');
+
+  const eventAfterRequest=await harness();
+  eventAfterRequest.elements.get('ask-alpaca').click();
+  eventAfterRequest.environment.events=[{key:'request:event',timestamp:new Date(eventAfterRequest.clock.now+2000).toISOString(),message:'Network disconnected'}];
+  await eventAfterRequest.advance(2000);
+  assert.equal(eventAfterRequest.latest().dataset.kind,'event','a new real event can replace manual speech at the next heartbeat');
+  assert.match(eventAfterRequest.latest().textContent,/connection just dropped/);
+  assert.equal(eventAfterRequest.elements.get('ask-status').dataset.state,'priority','the real report protects its reading time from manual clicks');
+
+  const pausedAction=await harness();pausedAction.listener.setPaused(true);
+  const pausedActionMemory=pausedAction.store.getItem(key),pausedActionText=pausedAction.latest().textContent;
+  pausedAction.elements.get('ask-alpaca').dispatchEvent({type:'click'});
+  assert.equal(pausedAction.store.getItem(key),pausedActionMemory,'a click cannot alter the frozen pause snapshot');
+  assert.equal(pausedAction.latest().textContent,pausedActionText);
+  assert.equal(pausedAction.elements.get('ask-alpaca').disabled,true);
+  pausedAction.listener.setPaused(false);await pausedAction.flush();
+  assert.equal(pausedAction.elements.get('ask-alpaca').disabled,false);
+  pausedAction.elements.get('ask-alpaca').click();assert.equal(pausedAction.latest().dataset.kind,'quote');
+
+  const hiddenAction=await harness();hiddenAction.event('window:pagehide');
+  const hiddenActionMemory=hiddenAction.store.getItem(key),hiddenActionText=hiddenAction.latest().textContent;
+  hiddenAction.elements.get('ask-alpaca').dispatchEvent({type:'click'});
+  assert.equal(hiddenAction.store.getItem(key),hiddenActionMemory,'a click after pagehide cannot replace suspended memory');
+  assert.equal(hiddenAction.latest().textContent,hiddenActionText);
+  await hiddenAction.advance(500);assert.equal(hiddenAction.elements.get('ask-alpaca').disabled,true);
+  hiddenAction.event('window:pageshow');await hiddenAction.advance(500);
+  assert.equal(hiddenAction.elements.get('ask-alpaca').disabled,false,'the action returns after pageshow restores the report core');
+  hiddenAction.elements.get('ask-alpaca').click();assert.equal(hiddenAction.latest().dataset.kind,'quote');
+
+  const offlineAction=await harness({manual:true});await offlineAction.respond();
+  await offlineAction.advance(2000);await offlineAction.reject();
+  const lostLink=offlineAction.latest();
+  assert.equal(lostLink.dataset.kind,'link');assert.equal(offlineAction.elements.get('ask-alpaca').disabled,true);
+  offlineAction.elements.get('ask-alpaca').dispatchEvent({type:'click'});
+  assert.equal(offlineAction.latest(),lostLink,'the newly reported telemetry outage keeps its eight-second reading window');
+  await offlineAction.advance(8000);
+  assert.equal(offlineAction.elements.get('ask-alpaca').disabled,false,'built-in manual speech is available without the collector');
+  offlineAction.elements.get('ask-alpaca').click();
+  assert.equal(offlineAction.latest().dataset.kind,'quote');
+  assert.equal(offlineAction.state().core.chatterRemainingMs,null,'manual offline speech does not enable automatic idle speech');
+  const offlineQuote=offlineAction.latest();
+  await offlineAction.advance(190000);
+  assert.equal(offlineAction.latest(),offlineQuote,'remaining offline never generates automatic speech after a manual request');
+  console.log('PASS: manual action DOM clicks, immediate memory, repetition/cooldown, content switches, real-event priority, pause/page lifecycle and offline behavior.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

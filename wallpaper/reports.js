@@ -37,12 +37,30 @@
   class AlpacaReports {
     constructor({quotes=DSA_QUOTES,random=Math.random}={}){
       this.connected=false;this.everConnected=false;this.seen=new Set();this.alerts=new Map();this.queue=[];
-      this.lastSent=-Infinity;this.lastSample=0;this.random=random;this.quotes=quotes;
+      this.lastSent=-Infinity;this.lastManualAt=-Infinity;this.lastSample=0;this.random=random;this.quotes=quotes;
       this.recentQuotes=[];this.recentTalk=[];this.nextChatterAt=Infinity;this.resumePending=false;
       this.settings={personality:'standard',quotesEnabled:true,smallTalkEnabled:true};
     }
     static historyLayout(history,now){return historyLayout(history,now);}
     canChatter(){return (this.settings.quotesEnabled&&this.quotes.length>0)||this.settings.smallTalkEnabled;}
+    manualChatterStatus(now){
+      if(!timestamp(now))return 'priority';
+      if(!this.canChatter())return 'disabled';
+      if(now-this.lastSent<8000||this.queue.some(item=>item.expires>now))return 'priority';
+      if(now-this.lastManualAt<8000)return 'cooldown';
+      return 'ready';
+    }
+    requestChatter(now){
+      if(this.manualChatterStatus(now)!=='ready')return [];
+      const lastSent=this.lastSent,nextChatterAt=this.nextChatterAt;
+      const reports=this.chatter(now);
+      // An explicit request shares the content history, but must not hold back
+      // the next real event/load report or start automatic speech while offline.
+      this.lastSent=lastSent;
+      if(!this.connected&&!this.resumePending)this.nextChatterAt=nextChatterAt;
+      this.lastManualAt=now;
+      return reports;
+    }
     postponeChatter(now){this.nextChatterAt=this.canChatter()?now+PERSONALITIES[this.settings.personality].wait:Infinity;}
     configure(options,now){
       if(!options || typeof options!=='object' || Array.isArray(options) || !timestamp(now))return false;
@@ -115,7 +133,7 @@
     connection(online,now){
       if(online===this.connected)return [];
       this.connected=online;
-      if(!online){this.resetEvidence();this.queue=[];this.lastSample=0;this.nextChatterAt=Infinity;this.resumePending=false;return [{text:"I've lost my telemetry link. I can't see current readings.",kind:'link',time:now}];}
+      if(!online){this.resetEvidence();this.queue=[];this.lastSample=0;this.nextChatterAt=Infinity;this.resumePending=false;this.lastSent=now;return [{text:"I've lost my telemetry link. I can't see current readings.",kind:'link',time:now}];}
       if(this.resumePending){
         this.resumePending=false;
         if(this.canChatter()&&!Number.isFinite(this.nextChatterAt))this.postponeChatter(now);

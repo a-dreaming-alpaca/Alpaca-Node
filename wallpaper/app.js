@@ -16,6 +16,7 @@
   const memory = new window.AlpacaMemory();
   let memoryEnabled=true,suspendedCore=null;
   const reporter = new window.AlpacaReports();
+  const askButton=$('ask-alpaca'),askStatus=$('ask-status');
   const savedMemory=memory.read();
   const restoredCore=savedMemory&&reporter.restore(savedMemory.core,Date.now());
   const reports=[];
@@ -64,6 +65,17 @@
   function resumeReports(){
     if(suspendedCore){reporter.restore(suspendedCore,Date.now());suspendedCore=null;}
   }
+  function updateReportAction(){
+    const status=model.paused||suspendedCore?'paused':reporter.manualChatterStatus(Date.now());
+    const messages={ready:'A quote or a little alpaca talk.',disabled:'Enable quotes or small talk in wallpaper settings.',
+      priority:'A report comes first. One moment.',cooldown:'Let that thought settle.',paused:'Taking a quiet pause.'};
+    askButton.disabled=status!=='ready';
+    if(askStatus.dataset.state!==status){askStatus.dataset.state=status;askStatus.textContent=messages[status];}
+  }
+  askButton.addEventListener('click',()=>{
+    if(!model.paused&&!suspendedCore)addReports(reporter.requestChatter(Date.now()));
+    updateReportAction();
+  });
   function addReports(items,{restored=false}={}){
     if(!items.length)return;
     for(const item of items){
@@ -94,6 +106,7 @@
       report.el.classList.toggle('latest',i===0);
       y+=report.el.offsetHeight*scale+22;
     });
+    updateReportAction();
   }
   setInterval(layoutReports,500);
   const percent = value => Number.isFinite(value) ? value.toFixed(0) : '--';
@@ -365,12 +378,14 @@
         if(suspendedCore)suspendedCore=reporter.snapshot(Date.now());
       }
       remember();
+      updateReportAction();
     },
     applyGeneralProperties(properties) { if(properties.fps)model.fps=Math.max(1,Math.min(15,properties.fps)); },
     setPaused(paused) {
       if(paused&&!model.paused)suspendReports();
       if(!paused&&model.paused)resumeReports();
       model.paused=paused;
+      updateReportAction();
       if(!paused)poll();
     }
   };

@@ -146,3 +146,73 @@ const corrupted=[null,{},[],{...saved,version:2},{...saved,chatterRemainingMs:In
 for(const state of corrupted)assert.equal(new Reports().restore(state,start+4000000),false,'invalid or unsupported persisted records are rejected');
 assert.deepEqual(new Reports().settings,{personality:'standard',quotesEnabled:true,smallTalkEnabled:true},'malformed records do not alter defaults');
 console.log('PASS: personality intervals, content switches, idempotent settings, restored countdowns/history/cooldowns, fresh evidence, offline resumption and invalid state handling.');
+
+const manualOffline=new Reports({quotes:pool,random:()=>0});
+assert.equal(manualOffline.manualChatterStatus(start),'ready','built-in content is available before telemetry connects');
+const requested=manualOffline.requestChatter(start)[0];
+assert.equal(requested.kind,'quote');assert.equal(requested.author,'Test author');assert.equal(requested.source,'test.pdf');
+assert.equal(manualOffline.lastSent,-Infinity,'an explicit request does not change the automatic report gate');
+assert.equal(manualOffline.nextChatterAt,Infinity,'requesting offline content cannot start automatic idle speech');
+assert.equal(manualOffline.manualChatterStatus(start+7999),'cooldown');
+assert.deepEqual(manualOffline.requestChatter(start+7999),[],'rapid clicks cannot replace the latest manual report');
+assert.equal(manualOffline.manualChatterStatus(start+8000),'ready');
+const manuallySpoken=[requested.text];
+for(let index=1;index<=10;index++){
+  const item=manualOffline.requestChatter(start+index*8000)[0];
+  assert(!manuallySpoken.slice(-10).includes(item.text),'manual requests share the ten-quotation repetition rule');
+  manuallySpoken.push(item.text);
+}
+const afterManualRestore=new Reports({quotes:pool,random:()=>0});
+assert(afterManualRestore.restore(manualOffline.snapshot(start+80000),start+100000));
+const rememberedManualQuotes=[...afterManualRestore.recentQuotes];
+assert(!rememberedManualQuotes.includes(afterManualRestore.requestChatter(start+100000)[0].text),'manual content history remains effective after restore');
+assert.equal(afterManualRestore.nextChatterAt,Infinity);
+const dueBeforeRestore=new Reports({quotes:pool,random:()=>0});dueBeforeRestore.connection(true,start);
+const dueSaved=dueBeforeRestore.snapshot(start+180000);
+assert.equal(dueSaved.chatterRemainingMs,0);
+const manualBeforeHeartbeat=new Reports({quotes:pool,random:()=>0});
+assert(manualBeforeHeartbeat.restore(dueSaved,start+3600000));
+assert.equal(manualBeforeHeartbeat.requestChatter(start+3600000).length,1,'restored content can be requested while the first heartbeat is in flight');
+assert.equal(manualBeforeHeartbeat.nextChatterAt,start+3780000,'a manual request postpones previously due automatic speech while reconnecting');
+assert.equal(manualBeforeHeartbeat.connection(true,start+3600000).length,0);
+assert.equal(manualBeforeHeartbeat.sample(sample(3600),start+3600000).length,0,'the first heartbeat does not immediately speak again after a manual request');
+
+const manualQuiet=new Reports({quotes:pool,random:()=>0});manualQuiet.configure({personality:'quiet'},start);manualQuiet.connection(true,start);
+assert.equal(manualQuiet.manualChatterStatus(start+7999),'priority','the initial connection report is protected for eight seconds');
+assert.equal(manualQuiet.requestChatter(start+8000)[0].kind,'quote','an explicit request bypasses the six-minute quiet wait');
+assert.equal(manualQuiet.nextChatterAt,start+488000,'manual speech reschedules connected idle speech using the selected personality');
+assert.equal(manualQuiet.lastSent,start);
+manualQuiet.configure({quotesEnabled:false,smallTalkEnabled:false},start+16000);
+assert.equal(manualQuiet.manualChatterStatus(start+16000),'disabled');
+assert.deepEqual(manualQuiet.requestChatter(start+16000),[],'both content switches also disable explicit requests');
+manualQuiet.configure({smallTalkEnabled:true},start+16000);
+assert.equal(manualQuiet.requestChatter(start+16000)[0].kind,'chatter','a request honors the small-talk-only setting');
+manualQuiet.configure({smallTalkEnabled:false,quotesEnabled:true},start+24000);
+assert.equal(manualQuiet.requestChatter(start+24000)[0].kind,'quote','a request honors the quotes-only setting');
+assert.equal(emptyQuotes.manualChatterStatus(start+30000),'disabled','an empty quotes-only pool disables manual speech too');
+const beforeInvalidRequest=JSON.stringify(manualQuiet.snapshot(start+24000));
+for(const invalidTime of [NaN,Infinity,-1,'now'])assert.deepEqual(manualQuiet.requestChatter(invalidTime),[]);
+assert.equal(JSON.stringify(manualQuiet.snapshot(start+24000)),beforeInvalidRequest,'invalid request times leave state unchanged');
+
+const manualEvent=new Reports({quotes:pool,random:()=>0});manualEvent.connection(true,start);manualEvent.sample(sample(0),start);
+assert.equal(manualEvent.requestChatter(start+9000).length,1);
+const immediateEvent={key:'manual:event',timestamp:new Date(start+10000).toISOString(),message:'Network disconnected'};
+assert.equal(manualEvent.sample(sample(10,20,[immediateEvent]),start+10000)[0].kind,'event','manual speech cannot delay an event in the next sample');
+const queuedEvent={key:'manual:queued',timestamp:new Date(start+12000).toISOString(),message:'Network connected'};
+assert.equal(manualEvent.sample(sample(12,20,[queuedEvent,immediateEvent]),start+12000).length,0);
+assert.equal(manualEvent.manualChatterStatus(start+18000),'priority','a queued real event takes priority even after the previous report gate opens');
+assert.deepEqual(manualEvent.requestChatter(start+18000),[]);
+assert.equal(manualEvent.sample(sample(18,20,[queuedEvent,immediateEvent]),start+18000)[0].kind,'event');
+const expiredQueue=new Reports({quotes:pool,random:()=>0});
+expiredQueue.queue.push({kind:'event',expires:start+1000});
+assert.equal(expiredQueue.manualChatterStatus(start+1000),'ready','an expired event does not indefinitely disable the button');
+
+const manualLoad=new Reports({quotes:pool,random:()=>0});manualLoad.connection(true,start);manualLoad.sample(sample(0),start);
+manualLoad.sample(sample(8,95),start+8000);
+assert.equal(manualLoad.requestChatter(start+15000).length,1,'explicit requests remain available during a busy reading');
+assert.equal(manualLoad.sample(sample(16,95),start+16000)[0].kind,'load','manual speech cannot extend the sustained-load alert deadline');
+manualLoad.connection(false,start+20000);
+assert.equal(manualLoad.manualChatterStatus(start+27999),'priority','a genuine link-loss report is protected from immediate manual replacement');
+assert.equal(manualLoad.requestChatter(start+28000).length,1,'offline content is available once the link report has had time to be read');
+assert.equal(manualLoad.nextChatterAt,Infinity);
+console.log('PASS: manual content switches, quiet/offline/busy requests, shared repetition memory, click cooldown, real-report priority and timely event/load alerts.');
