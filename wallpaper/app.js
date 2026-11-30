@@ -21,6 +21,12 @@
   const restoredCore=savedMemory&&reporter.restore(savedMemory.core,Date.now());
   const reports=[];
   let speakingUntil=0;
+  const music = window.createAlpacaMusic(() => {
+    speakingUntil = Math.max(speakingUntil, Date.now() + 1800);
+  });
+  function updateMusicActivity() {
+    music.setActive(!model.paused && !suspendedCore && !document.hidden);
+  }
   // Keep the 1080p composition readable on high-resolution Wallpaper Engine desktops.
   // Scale the whole layout, while allowing wider aspect ratios to use their full width.
   const stage=document.querySelector('main');
@@ -60,6 +66,7 @@
   }
   function suspendReports(){
     if(!suspendedCore)suspendedCore=reporter.snapshot(Date.now());
+    updateMusicActivity();
     remember();
   }
   function resumeReports(){
@@ -385,6 +392,7 @@
       if(paused&&!model.paused)suspendReports();
       if(!paused&&model.paused)resumeReports();
       model.paused=paused;
+      updateMusicActivity();
       updateReportAction();
       if(!paused)poll();
     }
@@ -397,7 +405,8 @@
   // freeze the remaining idle wait while Wallpaper Engine pauses or unloads us.
   setInterval(()=>{if(!model.paused)remember();},5000);
   window.addEventListener('pagehide',suspendReports);
-  window.addEventListener('pageshow',event=>{if(event.persisted){resumeReports();if(!model.paused)poll();}});
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)remember();});
+  window.addEventListener('pageshow',event=>{if(event.persisted){resumeReports();updateMusicActivity();if(!model.paused)poll();}});
+  document.addEventListener('visibilitychange',()=>{updateMusicActivity();if(document.hidden)remember();});
+  updateMusicActivity();
   tick();setInterval(tick,1000);onlineState(false);poll();requestAnimationFrame(animate);
 })();

@@ -1,5 +1,8 @@
 # Runtime telemetry and machine-local setup
 collector.pid
+music-bridge.pid
+/music.local.json
+/wallpaper/music-pair.local.js
 traffic-state.json
 *.log
 /LOCAL_SETUP.md

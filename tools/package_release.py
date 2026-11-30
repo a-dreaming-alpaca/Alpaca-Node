@@ -9,12 +9,13 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = [
     "README.md", "Start-Alpaca.cmd", "Launch-Alpaca.ps1",
     "Stop-Alpaca.cmd", "Stop-Alpaca.ps1", "collector.ps1",
+    "Enable-Music.ps1", "music-service.ps1", "music-bridge.ps1", "music-player.ps1", "music-window.cs",
     "telemetry-extra.ps1", "telemetry-gpu.ps1", "gpu-adapters.cs", "campus-status.py",
     "wallpaper/index.html", "wallpaper/style.css", "wallpaper/app.js",
-    "wallpaper/reports.js", "wallpaper/memory.js", "wallpaper/project.json",
+    "wallpaper/reports.js", "wallpaper/memory.js", "wallpaper/music.js", "wallpaper/project.json",
     "output/dsa-quotes/quotes.json", "output/dsa-quotes/quotes.md",
     "output/dsa-quotes/quotes.csv", "output/dsa-quotes/review.json",
-    "tools/sync_dsa_quotes.py", "tools/test-gpu.ps1",
+    "tools/sync_dsa_quotes.py", "tools/test-gpu.ps1", "tools/test-music-player.ps1", "tools/test-music-bridge.ps1",
 ]
 
 
@@ -39,7 +40,7 @@ def build(version: int) -> Path:
             data = archive.read(f"{prefix}/{name}")
             assert hashlib.sha256(data).hexdigest() == details["sha256"], name
         html = archive.read(f"{prefix}/wallpaper/index.html").decode("utf-8")
-        for asset in ("style.css", "reports.js", "memory.js", "app.js"):
+        for asset in ("style.css", "reports.js", "memory.js", "music.js", "app.js"):
             assert asset in html and f"{prefix}/wallpaper/{asset}" in archive.namelist(), asset
     digest = hashlib.sha256(target.read_bytes()).hexdigest()
     target.with_suffix(".zip.sha256").write_text(f"{digest}  {target.name}\n", encoding="ascii")

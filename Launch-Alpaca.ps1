@@ -1,4 +1,6 @@
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'music-service.ps1')
+try { Start-AlpacaMusic } catch { Write-Warning "Music controls unavailable: $_" }
 $endpoint = 'http://127.0.0.1:8765/metrics'
 $existing = $null
 try {

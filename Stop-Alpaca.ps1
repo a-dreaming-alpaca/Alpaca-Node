@@ -1,3 +1,5 @@
+. (Join-Path $PSScriptRoot 'music-service.ps1')
+try { Stop-AlpacaMusic } catch { Write-Warning "Music helper could not be stopped: $_" }
 $pidFile = Join-Path $PSScriptRoot 'collector.pid'
 if (Test-Path -LiteralPath $pidFile) {
     $collectorPid = [int]([System.IO.File]::ReadAllText($pidFile))

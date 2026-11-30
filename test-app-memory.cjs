@@ -16,6 +16,7 @@ class Element {
   }
   set textContent(value){this.text=String(value);this.children=[];}
   get textContent(){return this.text+this.children.map(item=>item.textContent).join('');}
+  setAttribute(name,value){this[name]=String(value);}
   addEventListener(name,callback){if(!this.listeners.has(name))this.listeners.set(name,[]);this.listeners.get(name).push(callback);}
   dispatchEvent(event){for(const callback of this.listeners.get(event.type)||[])callback(event);return true;}
   click(){if(!this.disabled)this.dispatchEvent({type:'click'});}
@@ -42,7 +43,8 @@ function savedMemory(){
   return {version:1,savedAt:epoch+120000,core:reporter.snapshot(epoch+120000),
     latest:{text:'A quiet remembered quotation.',kind:'quote',author:'Course author',source:'lesson.pdf',time:epoch+100000}};
 }
-async function harness({saved=savedMemory(),store=storage(saved),at=epoch+3600000,manual=false}={}){
+async function harness({saved=savedMemory(),store=storage(saved),at=epoch+3600000,manual=false,
+  pageUrl='http://localhost:8765/',tabStorage=storage(),musicFetch}={}){
   const clock={now:at},elements=new Map(),selectors=new Map(),listeners=new Map(),timers=new Map(),pending=[];
   let timerId=0;
   const html=fs.readFileSync('wallpaper/index.html','utf8');
@@ -52,26 +54,33 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
   const body=new Element('body');
   const document={body,hidden:false,getElementById:id=>elements.get(id),querySelector:selector=>selectors.get(selector),createElement:tag=>new Element(tag),
     fonts:{ready:Promise.resolve()},addEventListener:(name,callback)=>listeners.set('document:'+name,callback)};
-  const window={localStorage:store,innerWidth:1920,innerHeight:1080,devicePixelRatio:1,addEventListener:(name,callback)=>listeners.set('window:'+name,callback)};
+  const location=new URL(pageUrl);
+  const window={localStorage:store,location,sessionStorage:tabStorage,history:{replaceState:(_data,_title,path)=>{location.href=new URL(path,location).href;}},
+    innerWidth:1920,innerHeight:1080,devicePixelRatio:1,addEventListener:(name,callback)=>listeners.set('window:'+name,callback)};
   class TestDate extends Date {constructor(...args){super(...(args.length?args:[clock.now]));}static now(){return clock.now;}}
   const math=Object.create(Math);math.random=()=>0;
   const environment={manual,events:[],cpu:20};
   const metrics=()=>({timestamp:new Date(clock.now).toISOString(),hostname:'Test-Alpaca',cpu:environment.cpu,cores:[20,20],memory:{percent:50,total:8*1073741824,used:4*1073741824},
     gpu:{source:'test',name:'Test GPU',utilization:10,memoryUsed:1073741824,memoryTotal:4*1073741824},network:{rx:0,tx:0},disk:{read:0,write:0},uptime:7200,volumes:[],events:{available:true,items:environment.events}});
   const schedule=(callback,delay,period=0)=>{const id=++timerId;timers.set(id,{callback,at:clock.now+delay,period});return id;};
-  const fetch=(_url,{signal}={})=>{
+  const fetch=(url,options={})=>{
+    if(new URL(url).port==='8766'){
+      assert(musicFetch,'an unpaired wallpaper must never contact the music bridge');
+      return musicFetch(url,options);
+    }
+    const signal=options.signal;
     if(!environment.manual)return Promise.resolve({ok:true,json:async()=>metrics()});
     return new Promise((resolve,reject)=>{
       const request={resolve:data=>resolve({ok:true,json:async()=>data}),reject};pending.push(request);
       signal?.addEventListener('abort',()=>{const index=pending.indexOf(request);if(index>=0)pending.splice(index,1);reject(new Error('aborted'));},{once:true});
     });
   };
-  const scope={document,window,Date:TestDate,Math:math,console,AbortController,fetch,
+  const scope={document,window,Date:TestDate,Math:math,console,AbortController,URLSearchParams,fetch,
     getComputedStyle:()=>({getPropertyValue:()=>''}),ResizeObserver:class{observe(){}},requestAnimationFrame:()=>1,
     setTimeout:(callback,delay)=>schedule(callback,delay),clearTimeout:id=>timers.delete(id),
     setInterval:(callback,delay)=>schedule(callback,delay,delay),clearInterval:id=>timers.delete(id)};
   vm.createContext(scope);
-  for(const file of ['reports.js','memory.js','app.js'])vm.runInContext(fs.readFileSync('wallpaper/'+file,'utf8'),scope,{filename:file});
+  for(const file of ['reports.js','memory.js','music.js','app.js'])vm.runInContext(fs.readFileSync('wallpaper/'+file,'utf8'),scope,{filename:file});
   const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
   await flush();
   const advance=async(milliseconds)=>{
@@ -85,7 +94,7 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
     }
     clock.now=target;await flush();
   };
-  return {clock,elements,environment,store,pending,advance,flush,listener:window.wallpaperPropertyListener,
+  return {clock,elements,environment,store,pending,advance,flush,location,listener:window.wallpaperPropertyListener,
     latest:()=>elements.get('report-stream').children[0],state:()=>JSON.parse(store.getItem(key)),
     respond:async(data=metrics())=>{assert(pending.length,'expected an in-flight telemetry request');pending.shift().resolve(data);await flush();},
     reject:async()=>{assert(pending.length,'expected an in-flight telemetry request');pending.shift().reject(new Error('offline'));await flush();},
@@ -221,4 +230,63 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
   await offlineAction.advance(190000);
   assert.equal(offlineAction.latest(),offlineQuote,'remaining offline never generates automatic speech after a manual request');
   console.log('PASS: manual action DOM clicks, immediate memory, repetition/cooldown, content switches, real-event priority, pause/page lifecycle and offline behavior.');
+
+  const calls=[];
+  const fakePair='music-test-fixture-'.repeat(2);
+  let currentMusic={state:'idle'};
+  let heldRead;
+  let holdNextRead=false;
+  const musicFetch=async(url,{method,headers})=>{
+    const path=new URL(url).pathname;
+    assert.equal(headers.Authorization,'Bearer '+fakePair);
+    calls.push({path,method});
+    if(path==='/state' && holdNextRead){
+      holdNextRead=false;
+      return new Promise(resolve=>{heldRead=(oldView)=>resolve({ok:true,json:async()=>oldView});});
+    }
+    let view=currentMusic;
+    if(path==='/action/open' && currentMusic.state==='other') view={state:'other',confirmToken:'test-grant'};
+    else if(['/action/open','/action/resume','/action/switch'].includes(path)){
+      if(path==='/action/switch')assert.equal(headers['X-Music-Confirm'],'test-grant');
+      view=currentMusic={state:'playing',title:'A song'};
+    } else if(path==='/action/pause') view=currentMusic={state:'paused',title:currentMusic.title};
+    return {ok:true,json:async()=>view};
+  };
+  const tabStorage=storage();
+  const paired=await harness({musicFetch,tabStorage,pageUrl:'http://localhost:8765/#music='+fakePair});
+  const musicMain=paired.elements.get('music-main');
+  assert.equal(paired.location.hash,'','the paired preview removes its token from the address bar');
+  assert.equal(musicMain.textContent,'Play music.');
+  holdNextRead=true;
+  await paired.advance(2500);
+  musicMain.click();musicMain.click();await paired.flush();
+  assert.deepEqual(calls.filter(call=>call.method==='POST').map(call=>call.path),['/action/open']);
+  heldRead({state:'idle'});await paired.flush();
+  assert.equal(paired.elements.get('music-title').textContent,'A song','late idle status cannot replace a confirmed action');
+  currentMusic={state:'paused',title:'A song'}; // User pauses directly in PotPlayer.
+  await paired.advance(2500);assert.equal(musicMain.textContent,'Resume music.');
+  const prior=calls.length;
+  paired.listener.setPaused(true);paired.event('window:pagehide');
+  musicMain.dispatchEvent({type:'click'});await paired.advance(15000);
+  assert.equal(calls.length,prior,'suspended wallpaper neither polls nor controls the player');
+  paired.event('window:pageshow');paired.listener.setPaused(false);await paired.flush();
+  assert.equal(musicMain.textContent,'Resume music.');
+  assert.deepEqual(calls.slice(prior),[{method:'GET',path:'/state'}],'resume only observes the player');
+  const reloadedMusic=await harness({musicFetch,tabStorage});
+  assert.equal(reloadedMusic.elements.get('music-main').textContent,'Resume music.','reload recovers live playback without restarting it');
+  reloadedMusic.elements.get('music-main').click();await reloadedMusic.flush();
+  assert.equal(calls.at(-1).path,'/action/resume');
+  currentMusic={state:'other'};
+  await paired.advance(2500);musicMain.click();await paired.flush();
+  assert.equal(musicMain.textContent,'Switch to music?');
+  paired.elements.get('music-cancel').click();
+  assert.equal(musicMain.textContent,'Play music.');
+  assert(!calls.some(call=>call.path==='/action/switch'),'cancel preserves another open file');
+  musicMain.click();await paired.flush();
+  await paired.advance(2500); // Polling a movie preserves the pending confirmation.
+  assert.equal(musicMain.textContent,'Switch to music?');musicMain.click();await paired.flush();
+  assert.equal(calls.at(-1).path,'/action/switch');
+  assert.equal(paired.elements.get('music-title').textContent,'A song');
+  assert(!paired.store.getItem(key).includes(fakePair),'music credentials are excluded from character memory');
+  console.log('PASS: paired controls, stale reads, switch confirmation, manual player pause, wallpaper rotation and reload.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

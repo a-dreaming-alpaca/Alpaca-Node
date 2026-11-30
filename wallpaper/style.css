@@ -130,8 +130,8 @@ body.high-load #entity-state { color: var(--warning); }
 .spoken-report p { margin: 9px 0 0; font: 18px/1.5 "Segoe UI", sans-serif; letter-spacing: .1px; overflow-wrap: anywhere; }
 .spoken-report.latest p { font-size: 22px; }
 .report-author { margin-top: 14px; color: var(--muted); font-size: 11px; line-height: 1.5; }
-.report-actions { position: absolute; left: 17px; right: 0; bottom: 8%; min-height: 80px; z-index: 2; }
-#ask-alpaca {
+.report-actions { position: absolute; left: 17px; right: 0; bottom: 8%; min-height: 80px; z-index: 2; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 22px; align-items: start; align-content: start; }
+.report-actions button {
   display: inline-flex;
   align-items: center;
   min-height: 40px;
@@ -145,9 +145,16 @@ body.high-load #entity-state { color: var(--warning); }
   letter-spacing: .5px;
   cursor: pointer;
 }
-#ask-alpaca:hover:enabled { color: var(--mint); }
-#ask-alpaca:focus-visible { outline: 1px solid var(--mint); outline-offset: 5px; }
-#ask-alpaca:disabled { color: var(--muted); cursor: default; }
+.report-actions button:hover:enabled { color: var(--mint); }
+.report-actions button:focus-visible { outline: 1px solid var(--mint); outline-offset: 3px; }
+.report-actions button:disabled { color: var(--muted); cursor: default; }
+.report-actions [hidden] { display: none; }
+#music-actions:not([hidden]) { display: inline-grid; grid-template-columns: minmax(0, 1fr); min-width: 0; max-width: 100%; justify-self: start; }
+#music-title, #music-controls { grid-area: 1 / 1; align-self: center; }
+#music-title { font-size: 12px; letter-spacing: .5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+#music-controls { display: flex; gap: 0 14px; flex-wrap: wrap; }
+#music-actions[data-playing="true"]:not(:hover):not(:focus-within) #music-controls { opacity: 0; }
+#music-actions:hover #music-title, #music-actions:focus-within #music-title { visibility: hidden; }
 
 .telemetry { grid-column: 3; display: flex; flex-direction: column; justify-content: center; min-width: 0; min-height: 0; width: 100%; font-variant-numeric: tabular-nums; }
 .telemetry-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 24px; margin-top: auto; }
@@ -230,7 +237,7 @@ body.high-load #entity-state { color: var(--warning); }
   .spoken-report time { font-size: 9px; }
   .report-author { font-size: 9px; margin-top: 10px; }
   .report-actions { left: 14px; }
-  #ask-alpaca { font-size: 11px; }
+  .report-actions button, #music-title { font-size: 11px; }
   .telemetry-grid { column-gap: 18px; }
   .readout { padding: 10px 0; }
   .stat-row strong { font-size: 24px; }
