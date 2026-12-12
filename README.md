@@ -12,6 +12,8 @@
 
 ## 本版变化
 
+- 采样、读数、角色绘制和汇报展示各自独立。Wallpaper Engine 暂停或页面挂起时取消监控请求，两个暂停条件都解除后立即重新采样。迟到的旧请求不会改写读数或把连接标成离线。
+- 采集器启动时核对本次进程和监听端口，启动失败会清理本次启动的子进程。已有服务仍可复用。
 - 中栏可选 PotPlayer 音乐控制。点击 `Play music.` 打开本机音频曲库，播放时显示曲名，悬停或键盘聚焦可以暂停、切到下一首。使用方式见下文「本机音乐」。
 - 中间汇报下方新增 `Say something.` 文字按钮，主动要一句格言或羊驼短句。仅显示一行文字，无箭头、下划线或可见提示短句。沿用文案开关、70% / 30% 选择与近期去重，绕过自动闲聊的性格等待；每次成功后等待 8 秒，刚出现的汇报与待播事件优先。点击不会延迟之后的真实事件或负载提醒，采集器离线时也可请求内置文案。
 - 新增本机状态记忆：记住最新一条汇报及原时间、最近讲过的格言/短句、闲聊剩余等待及已发生提醒的冷却。切换壁纸或暂停后接着等待；不保存 CPU/GPU 数值，不把离开期间算成持续负载，不补播历史事件。恢复后的第一条实时采样重新建立事件基线。
@@ -60,7 +62,7 @@
 
 也可以将 wallpaper 文件夹整体复制到 Wallpaper Engine 的 projects/myprojects/alpaca-node 目录。
 
-导入后在 Wallpaper Engine 的壁纸右侧属性中调整「羊驼性格」「格言警句」「羊驼短句」「记住状态」。更新已导入副本时，需要同步新增的 `memory.js`，并把 `project.json` 的新属性合并进现有项目，保留项目自身的预览图和已有设置。
+导入后在 Wallpaper Engine 的壁纸右侧属性中调整「羊驼性格」「格言警句」「羊驼短句」「记住状态」。更新已导入副本时，先备份，再同步 `style.css` 和 `index.html` 引用的所有脚本，包括 `telemetry.js`、`dashboard.js`、`renderer.js` 和 `report-view.js`，最后替换 `index.html`。仅合并 `project.json` 中新增的属性定义，保留已有取值、预览图、项目元数据及本机配对文件。
 
 点击中栏下方的 `Say something.`，羊驼会立即从已开启的文案类型中选择一句，进入现有汇报流，并在开启记忆时保存。两个文案开关都关闭时按钮不可用；暂停期间也不响应。主动请求不需要本机命令接口、额外采样或联网，成功后重新安排自动闲聊等待；离线请求不会启动自动闲聊。
 
@@ -92,7 +94,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Enable-Music.ps1 -Play
 - 当前后台采集器依赖 Windows 的 PowerShell、WMI/CIM 和事件日志。macOS/Linux 需要另行实现采集器。
 - 基础监控及内置名言不需要 Python、Codex 或原始课程 PDF；只有可选的校园网联动需要 AutoConnect 对应的 Python 环境。
 - GPU 自动选择采集方式：优先 NVIDIA 的 nvidia-smi；不可用时使用 Windows WDDM 性能计数器，支持 AMD / Intel / NVIDIA。本机名称、内存、磁盘和进程会自动读取新电脑；需将 telemetry-gpu.ps1、gpu-adapters.cs 与 collector.ps1 放在同一目录。
-- 解压到可写目录，保留运行文件之间的相对位置。端口 8765 必须可用；修改采集端口时也要修改 Launch-Alpaca.ps1 和 wallpaper/app.js 中的接口地址。
+- 解压到可写目录，保留运行文件之间的相对位置。端口 8765 必须可用。修改采集端口时需同步调整 Launch-Alpaca.ps1 中的地址和端口检查、wallpaper/telemetry.js 中的接口地址以及音乐预览的本机来源。
 - 发布包不包含旧压缩包、课程 PDF、日志、collector.pid、traffic-state.json 或本机启动快捷方式；包含 GPU 模块与 tools/test-gpu.ps1 逻辑检查。release-manifest.json 仅在实际打包时生成，本次源码合并不重新打包。
 - 采集进程启动后常驻，收到 /metrics 请求时才采集。轮换到别的壁纸且没有预览页请求时，它主要等待连接，内存仍保留。打开的浏览器预览页也会请求采样。
 
@@ -103,7 +105,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Enable-Music.ps1 -Play
 - GPU：有可用的 NVIDIA SMI 利用率时显示第一张 NVIDIA 显卡。否则读取 DXGI 返回的第一张 AMD / Intel / NVIDIA 硬件显卡，排除软件和远程显示设备。Windows 路径按 LUID 匹配计数器，同一物理引擎各进程相加，再取最忙引擎，不将并行引擎或不同显卡相加。显卡清单每分钟刷新；这是单张显卡读数，并非多卡合计或按活动显卡自动切换。
 - GPU MEMORY：百分比及 DEDICATED 只表示专用显存占用；SHARED 单独表示共享系统内存已用 / Windows 共享上限。共享上限不是预先分配的显存；核显的专用池接近满额也不代表全部可用 GPU 内存耗尽。不是显存带宽利用率。
 - Windows WDDM 路径可显示 GPU 利用率、专用显存和共享内存。温度、功耗和风扇没有通用 Windows 数据源，此路径显示 --；NVIDIA 路径保留驱动支持的传感器。缺失计数器显示 --，真实空闲显示 0。不安装驱动或第三方监控软件。
-- 网络：活动网卡累计收发字节的采样差值，排除环回及 Tunnel 类型。第一条采样用于建立基线；虚拟网卡可能导致重复计入。
+- 网速取活动网卡累计收发字节的采样差值，排除环回及 Tunnel 类型。首条采样、活动网卡变动、计数器回退或时间间隔无效时显示 `--`，有可比采样且没有流量时显示零。虚拟网卡可能导致重复计入。开机流量估计独立计算。
 - 磁盘：所有物理磁盘的读写速率。
 - 进程 CPU：Windows 进程计数器使用率除以逻辑处理器数量后，同名合并；100% 表示整机算力。各类计数器采样窗口不同，进程排行之和不保证与整机 CPU 同步相等。
 - 进程内存：私有工作集，同名合并；不会重复累计共享页。不是提交内存或进程虚拟地址空间。
@@ -127,20 +129,34 @@ PowerShell 的 ExecutionPolicy Bypass 只作用于当前脚本进程，不修改
 
 - wallpaper/index.html：信息结构
 - wallpaper/style.css：布局和样式
-- wallpaper/app.js：数值显示、排行和羊驼动画
+- wallpaper/app.js 负责模块接入、缩放、宿主属性及暂停恢复
+- wallpaper/telemetry.js 负责采样请求、超时、取消和重试
+- wallpaper/dashboard.js 负责数值、趋势、负载档位和排行
+- wallpaper/renderer.js 负责羊驼与背景绘制、帧率和缓存
+- wallpaper/report-view.js 负责汇报展示、对齐、淡出和手动发言按钮
+- wallpaper/reports.js 和 wallpaper/memory.js 分别负责汇报决策和本机记忆
+- wallpaper/music.js 负责可选的音乐控件
 - collector.ps1：Windows 采样与本机 HTTP 服务
 - telemetry-gpu.ps1 / gpu-adapters.cs：跨厂商 GPU 采集与硬件映射
 
 ## 开发与检查
 
 ```powershell
-node --check wallpaper/app.js
-node --check wallpaper/reports.js
+foreach ($file in 'reports','memory','music','telemetry','dashboard','renderer','report-view','app') {
+    node --check "wallpaper/$file.js"
+}
 node test-reports.cjs
 node test-memory.cjs
 node test-app-memory.cjs
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test-campus-events.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\test-gpu.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\test-network.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\test-collector-launch.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\test-music-player.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\test-music-bridge.ps1
+python tools/package_release.py --check
 ```
+
+`--check` 只检查发布文件和网页资源加载顺序，不生成 ZIP。新增网页脚本时请同步更新 `wallpaper/index.html`、`collector.ps1` 的固定资源表及 `tools/package_release.py` 的 `WEB_ASSETS`。Node 集成回归按 HTML 实际顺序加载脚本，普通浏览器和 Wallpaper Engine 仍需分别实测。
 
 GPU 检查覆盖引擎聚合、显卡隔离、未知与真实零值，以及 NVIDIA / Windows 回退。通用 GPU 路径还取决于各设备驱动提供的计数器。`tools/package_release.py` 使用显式文件清单构建发布包，避免将本机状态和备份混入；只在需要发布时指定新版本号运行。
