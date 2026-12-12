@@ -49,11 +49,14 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
   const frames=new Map();
   let timerId=0;
   const html=fs.readFileSync('wallpaper/index.html','utf8');
-  for(const [,id] of html.matchAll(/\bid="([^"]+)"/g))elements.set(id,new Element(id==='alpaca'||id==='ambient'?'canvas':id==='ask-alpaca'?'button':'div'));
+  for(const [,id] of html.matchAll(/\bid="([^"]+)"/g))elements.set(id,new Element(id==='alpaca'||id.startsWith('ambient')?'canvas':id==='ask-alpaca'?'button':'div'));
   elements.get('vram').parentElement=new Element('strong');
   for(const selector of ['main','.report-column','.telemetry-grid .stat-row','.workspace','.telemetry-grid','.session-info','.system-events'])selectors.set(selector,new Element());
   const body=new Element('body');
+  const textRects=[];
   const document={body,hidden:false,getElementById:id=>elements.get(id),querySelector:selector=>selectors.get(selector),createElement:tag=>new Element(tag),
+    createTreeWalker:()=>({currentNode:{nodeValue:'test readout'},nextNode(){return !this.visited&&(this.visited=true);}}),
+    createRange:()=>({selectNodeContents(){},getClientRects:()=>textRects}),
     fonts:{ready:Promise.resolve()},addEventListener:(name,callback)=>listeners.set('document:'+name,callback)};
   const location=new URL(pageUrl);
   const window={localStorage:store,location,sessionStorage:tabStorage,history:{replaceState:(_data,_title,path)=>{location.href=new URL(path,location).href;}},
@@ -77,7 +80,7 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
       if(!ignoreAbort)signal?.addEventListener('abort',()=>{const index=pending.indexOf(request);if(index>=0)pending.splice(index,1);reject(new Error('aborted'));},{once:true});
     });
   };
-  const scope={document,window,Date:TestDate,Math:math,console,AbortController,URLSearchParams,fetch,
+  const scope={document,window,NodeFilter:{SHOW_TEXT:4},Date:TestDate,Math:math,console,AbortController,URLSearchParams,fetch,
     getComputedStyle:()=>({getPropertyValue:()=>''}),ResizeObserver:class{observe(){}},
     requestAnimationFrame:callback=>{frames.set(++timerId,callback);return timerId;},
     cancelAnimationFrame:id=>frames.delete(id),
@@ -100,7 +103,7 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
     }
     clock.now=target;await flush();
   };
-  return {clock,elements,environment,store,pending,advance,flush,location,listener:window.wallpaperPropertyListener,metrics,frames,
+  return {clock,elements,environment,store,pending,advance,flush,location,listener:window.wallpaperPropertyListener,metrics,frames,textRects,window,
     latest:()=>elements.get('report-stream').children[0],state:()=>JSON.parse(store.getItem(key)),
     respond:async(data=metrics())=>{assert(pending.length,'expected an in-flight telemetry request');pending.shift().resolve(data);await flush();},
     reject:async()=>{assert(pending.length,'expected an in-flight telemetry request');pending.shift().reject(new Error('offline'));await flush();},
@@ -243,8 +246,20 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
 
   let draws=0,backgrounds=0;
   screen.elements.get('alpaca').getContext().drawImage=()=>draws++;
-  const ambient=screen.elements.get('ambient');
-  ambient.getContext().clearRect=()=>backgrounds++;
+  const rain=['ambient-far','ambient'].map(id=>screen.elements.get(id));
+  const mask=screen.elements.get('ambient-mask');
+  const bits=[],covered=[];
+  mask.getContext().fillRect=(x,y,w,h)=>covered.push({x,y,w,h});
+  screen.textRects.push({left:650,right:1000,top:140,bottom:360,width:350,height:220});
+  for(const layer of [...rain,mask]){
+    layer.getBoundingClientRect=()=>({width:screen.window.innerWidth,height:parseFloat(layer.style.height)||screen.window.innerHeight});
+    const ctx=layer.getContext();
+    ctx.clearRect=()=>backgrounds++;
+    ctx.fillText=(bit,x,y)=>bits.push({layer,bit,x,y,alpha:ctx.globalAlpha});
+  }
+  const offset=layer=>Number(layer.style.transform.match(/, ([-.\d]+)px,/)[1]);
+  const screenY=p=>p.y+offset(p.layer);
+  const masked=(x,y)=>covered.some(b=>x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h);
   function frame(time){
     assert.equal(screen.frames.size,1,'only one animation loop');
     const [[id,callback]]=screen.frames;
@@ -252,23 +267,59 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
     callback(time);
   }
   screen.listener.applyGeneralProperties({fps:120});
-  frame(100);frame(150);frame(170);
+  frame(100);
+  const start=rain.map(offset);
+  frame(150);frame(170);
   assert.equal(draws,2,'the host cannot raise the 15 FPS limit');
-  assert.equal(ambient.width,250,'half resolution background');
-  assert.equal(backgrounds,1);
+  assert.equal(mask.width,960);
+  assert.equal(mask.height,540);
+  assert(rain.every((layer,i)=>layer.width===960&&layer.height===Math.round((1080-start[i])/2)),'half resolution with extra rows above the screen');
+  assert.equal(backgrounds,3,'two rain layers and a stationary mask');
+  assert(bits.length>0&&bits.every(p=>/^[01]$/.test(p.bit)&&p.alpha<=0.25));
+  const visible=bits.filter(p=>screenY(p)>0&&screenY(p)<1080&&!masked(p.x,screenY(p)));
+  assert(visible.some(p=>screenY(p)<100)&&visible.some(p=>p.x>1300)&&visible.some(p=>screenY(p)>900),'rain reaches header, telemetry and rankings');
+  assert(masked(650,140)&&masked(1000,360)&&!masked(1100,250),'protect readings without blocking an entire column');
+  assert(masked(250,340)&&masked(250,550)&&masked(180,180),'keep the hollow alpaca and ears clear');
+  frame(1100);
+  const speed=rain.map((layer,i)=>offset(layer)-start[i]);
+  assert(speed[0]>15&&speed[1]>speed[0],'both layers travel down at distinct speeds within one second');
+  assert(!mask.style.transform,'the mask stays aligned to text');
   frame(3000);
-  assert.equal(backgrounds,2);
+  assert.equal(backgrounds,3,'no redraw between three-second refreshes');
+  const tracked=rain.map(layer=>{
+    const p=bits.find(p=>p.layer===layer&&p.x>1200&&screenY(p)>200&&screenY(p)<700);
+    return {...p,top:screenY(p)};
+  });
+  bits.length=0;
+  frame(3100);
+  assert.equal(backgrounds,6);
+  tracked.forEach((p,i)=>{
+    assert(bits.some(q=>q.layer===p.layer&&q.x===p.x&&q.bit===p.bit&&q.alpha===p.alpha&&
+      Math.abs(screenY(q)-p.top-speed[i]*0.1)<0.001),'same digit continues downward across the cache boundary');
+  });
   screen.listener.applyUserProperties({motion:{value:false},ambient:{value:false}});
-  frame(3100);frame(3200);
-  assert.equal(ambient.width,1);
-  assert.equal(draws,4,'static mode draws once');
+  frame(3200);frame(3300);
+  assert([...rain,mask].every(layer=>layer.width===1&&layer.height===1));
+  assert.equal(draws,6,'static mode draws once');
+  screen.listener.applyUserProperties({ambient:{value:true}});
+  frame(3400);
+  assert.equal(backgrounds,9,'reenabling immediately rebuilds both layers and mask');
+  screen.window.innerWidth=1280;screen.window.innerHeight=720;
+  frame(3500);
+  assert(rain.every(layer=>layer.width===640&&layer.height>360)&&mask.height===360,'resize within a rain interval');
+  assert.equal(draws,6,'rain changes do not invalidate the static alpaca');
+  const pausedRain=rain.map(offset);
   screen.listener.setPaused(true);
   screen.event('window:pagehide');
   screen.event('window:pageshow');
   assert.equal(screen.frames.size,0,'restoring the page cannot override a host pause');
   screen.listener.setPaused(false);
   screen.listener.setPaused(false);
-  frame(3300);
+  frame(16100);
+  assert.deepEqual(rain.map(offset),pausedRain,'no jump after a long pause');
+  frame(16200);
+  assert(rain.every((layer,i)=>offset(layer)>pausedRain[i]),'rain resumes even with a static alpaca');
+  assert.equal(backgrounds,15,'one refresh on resume without replaying the gap');
   console.log('PASS: sensor gaps, load bands, rankings, GPU memory, frame cap, background cache and animation suspension.');
 
   const requested=await harness(),ask=requested.elements.get('ask-alpaca');

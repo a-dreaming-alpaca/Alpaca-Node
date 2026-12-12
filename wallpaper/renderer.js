@@ -3,11 +3,13 @@
 
   const width = 420, height = 560;
   const maxFps = 15;
+  const rainInterval = 3000;
 
   function themePalette() {
     const style = getComputedStyle(document.documentElement);
     const color = (name, fallback) => style.getPropertyValue(name).trim() || fallback;
     return {
+      background: color('--bg', '#0D0F12'),
       role: color('--purple', '#BBA0FF'),
       face: color('--hero', '#F3F1F7'),
       scan: color('--mint', '#9BE9C2'),
@@ -151,15 +153,77 @@
     }
   }
 
+  // Measure the visible text runs so rain can still fall in the gaps between
+  // readings and process names. All positions are in viewport CSS pixels.
+  function rainExclusions(alpaca) {
+    const boxes = [];
+    const text = document.createTreeWalker(document.querySelector('main'), NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    while (text.nextNode()) {
+      if (!text.currentNode.nodeValue.trim()) continue;
+      range.selectNodeContents(text.currentNode);
+      for (const box of range.getClientRects()) {
+        if (box.width && box.height) boxes.push(box);
+      }
+    }
+    // Keep the hollow body and ears clear, including the small breathing motion.
+    const a = alpaca.getBoundingClientRect();
+    const scale = Math.min(a.width / width, a.height / height) * 0.94;
+    const x = a.left + a.width / 2, y = a.top + a.height / 2;
+    boxes.push(
+      { left: x - 130 * scale, right: x + 130 * scale, top: y - 256 * scale, bottom: y - 92 * scale },
+      { left: x - 175 * scale, right: x + 175 * scale, top: y - 178 * scale, bottom: y + 274 * scale }
+    );
+    return boxes;
+  }
+
+  function paintRain({ ctx, w, h }, unit, near, offset, palette) {
+    ctx.clearRect(0, 0, w, h);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const columns = Math.max(1, Math.round(w / (34 * unit)));
+    // Both depths use the same column sequence, so each lane belongs to one layer.
+    let seed = 93731;
+    const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    for (let i = 0; i < columns; i++) {
+      const x = (i + 0.3 + random() * 0.4) * w / columns;
+      const depth = random();
+      const cycle = 20 + Math.floor(random() * 11);
+      const length = 5 + Math.floor(random() * 4);
+      const phase = random() * cycle;
+      if ((depth >= 0.55) !== near) continue;
+      const size = (12 + Math.floor(depth * 3)) * unit;
+      const pitch = size + 2 * unit;
+      const origin = phase * pitch + offset;
+      ctx.font = `bold ${size}px Consolas,monospace`;
+      ctx.fillStyle = i % 5 === 0 ? palette.scan : i % 3 === 0 ? palette.role : palette.muted;
+      // Anchor every digit and trail to its absolute row across cache refreshes.
+      for (let row = Math.floor(-origin / pitch); ; row++) {
+        const y = origin + row * pitch;
+        if (y > h + size) break;
+        const distance = ((-row % cycle) + cycle) % cycle;
+        if (distance >= length) continue;
+        ctx.globalAlpha = (near ? 0.19 : 0.15) * (1 - distance / length) ** 1.5;
+        ctx.fillText((seed >>> (row & 31)) & 1 ? '1' : '0', x, y);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
   window.createAlpacaRenderer = function createAlpacaRenderer() {
     const alpaca = document.getElementById('alpaca');
-    const background = document.getElementById('ambient');
+    const rain = [
+      { canvas: document.getElementById('ambient-far'), speed: 18, near: false },
+      { canvas: document.getElementById('ambient'), speed: 30, near: true }
+    ];
+    const mask = document.getElementById('ambient-mask');
     const palette = themePalette();
     const body = bodyTemplates(palette);
     const eyes = eyeTemplates();
     const scanPoints = [...body[0].points, ...body[1].points].sort((a, b) => a.y - b.y || a.x - b.x);
     const base = document.createElement('canvas');
-    let baseKey = '', staticKey = '', ambientFrame = -1;
+    let baseKey = '', staticKey = '', rainSize = '';
+    let rainTime = 0, rainLast = null, rainFrame = -1;
     let online = false, loadBand = '', glanceUntil = 0;
     let motion = true, ambient = true;
     let frameId = null, lastFrame = 0, fps = maxFps;
@@ -223,27 +287,35 @@
     }
 
     function drawAmbient(t) {
-      if (!ambient) {
-        if (background.width !== 1 || background.height !== 1) background.width = background.height = 1;
-        ambientFrame = -1;
-        return;
-      }
-      const frame = Math.floor(t / 3000);
-      const { ctx, w, h, resized } = canvasSize(background, 0.5);
-      if (frame === ambientFrame && !resized) return;
-      ambientFrame = frame;
-      ctx.clearRect(0, 0, w, h);
-      ctx.font = '9px Consolas,monospace';
-      ctx.fillStyle = palette.muted;
-      ctx.globalAlpha = 0.055;
-      const chars = '01.:+    /   []  10   :';
-      for (let y = 14; y < h; y += 28) {
-        for (let x = 7; x < w; x += 21) {
-          const n = Math.abs(Math.floor(Math.sin(x * 3.7 + y * 0.29 + frame * 0.01) * 10000));
-          ctx.fillText(chars[n % chars.length], x, y);
+      if (!ambient) return;
+      if (rainLast !== null) rainTime += t - rainLast;
+      rainLast = t;
+      const frame = Math.floor(rainTime / rainInterval);
+      const size = `${window.innerWidth}:${window.innerHeight}:${window.devicePixelRatio}`;
+      if (frame !== rainFrame || size !== rainSize) {
+        const { ctx, w, h } = canvasSize(mask, 0.5);
+        const unit = Math.max(1, Math.min(w / 1600, h / 900));
+        // The mask stays in screen space while both rain layers move underneath.
+        ctx.clearRect(0, 0, w, h);
+        ctx.fillStyle = palette.background;
+        const pad = 9 * unit;
+        for (const b of rainExclusions(alpaca)) {
+          ctx.fillRect(b.left - pad, b.top - pad, b.right - b.left + 2 * pad, b.bottom - b.top + 2 * pad);
         }
+        // Prepaint the next three seconds above the viewport, including the
+        // characters that will enter through the top edge.
+        for (const layer of rain) {
+          layer.travel = Math.round(layer.speed * unit * rainInterval / 1000);
+          layer.canvas.style.height = `${h + layer.travel}px`;
+          paintRain(canvasSize(layer.canvas, 0.5), unit, layer.near, frame * layer.travel, palette);
+        }
+        rainSize = size;
+        rainFrame = frame;
       }
-      ctx.globalAlpha = 1;
+      const remaining = 1 - (rainTime % rainInterval) / rainInterval;
+      for (const layer of rain) {
+        layer.canvas.style.transform = `translate3d(0, ${-remaining * layer.travel}px, 0)`;
+      }
     }
 
     function animate(t) {
@@ -260,6 +332,8 @@
       } else if (!active && frameId !== null) {
         cancelAnimationFrame(frameId);
         frameId = null;
+        rainLast = null;
+        rainFrame = -1;
       }
     }
 
@@ -271,6 +345,12 @@
       setOptions(options) {
         motion = options.motion ?? motion;
         ambient = options.ambient ?? ambient;
+        if (!ambient) {
+          for (const { canvas } of rain) canvas.width = canvas.height = 1;
+          mask.width = mask.height = 1;
+          rainLast = null;
+          rainFrame = -1;
+        }
       },
       setStatus(status) {
         online = status.online;

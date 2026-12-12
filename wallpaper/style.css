@@ -31,14 +31,13 @@ body {
   font: 12px Terminal, Consolas, "Courier New", monospace;
 }
 
-#ambient, .scanlines {
+.ambient, .scanlines {
   position: fixed;
   inset: 0;
   width: 100%;
   height: 100%;
   pointer-events: none;
 }
-#ambient { opacity: .24; }
 .scanlines {
   z-index: 3;
   background: repeating-linear-gradient(0deg, transparent, transparent 3px, #00000012 3px, #00000012 4px);
