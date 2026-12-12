@@ -24,7 +24,7 @@
   const reporter = new window.AlpacaReports();
   const memory = new window.AlpacaMemory();
   const dashboard = window.createAlpacaDashboard();
-  const renderer = window.createAlpacaRenderer();
+  const renderer = window.createAlpacaRenderer(dashboard.frame);
   const music = window.createAlpacaMusic(() => renderer.glance(1800));
   const view = window.createAlpacaReportView(
     () => reporter.manualChatterStatus(Date.now()),
@@ -85,6 +85,7 @@
     } else {
       clearInterval(clockTimer);
       clearInterval(saveTimer);
+      dashboard.suspend();
       suspendedCore = reporter.snapshot(Date.now());
       remember();
     }
@@ -97,6 +98,7 @@
   window.wallpaperPropertyListener = {
     applyUserProperties(properties) {
       renderer.setOptions({ ambient: properties.ambient?.value, motion: properties.motion?.value });
+      dashboard.configure({ motion: properties.motion?.value });
       if (typeof properties.memory?.value === 'boolean') {
         memoryEnabled = properties.memory.value;
         if (!memoryEnabled) memory.clear();
@@ -115,7 +117,11 @@
       view.refreshAction();
     },
     applyGeneralProperties(properties) {
-      if (properties.fps) renderer.setFps(Number(properties.fps));
+      if (properties.fps) {
+        const frameRate = Number(properties.fps);
+        renderer.setFps(frameRate);
+        dashboard.configure({ frameRate });
+      }
     },
     setPaused(value) {
       paused = value;

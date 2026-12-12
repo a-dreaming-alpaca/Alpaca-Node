@@ -351,7 +351,7 @@
     ctx.globalAlpha = 1;
   }
 
-  window.createAlpacaRenderer = function createAlpacaRenderer() {
+  window.createAlpacaRenderer = function createAlpacaRenderer(drawText) {
     const alpaca = document.getElementById('alpaca');
     const rain = [
       { canvas: document.getElementById('ambient-far'), speed: 18, near: false },
@@ -465,6 +465,7 @@
       lastFrame = t;
       drawAlpaca(t);
       drawAmbient(t);
+      drawText?.(t);
     }
 
     function setActive(active) {

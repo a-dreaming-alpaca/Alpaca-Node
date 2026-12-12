@@ -17,6 +17,7 @@
   --warning: #ff9388;
   --speech: #d7f6e7;
   --dim: #626976;
+  --decoding: #dddfe735;
   --green: var(--mint);
   --accent: var(--mint);
   --amber: var(--warning);
@@ -97,6 +98,41 @@ main {
 #entity-caption { color: var(--muted); font-size: 11px; line-height: 1.5; letter-spacing: .5px; margin: 10px 0 0; }
 body.offline #alpaca { opacity: .48; }
 body.high-load #entity-state { color: var(--warning); }
+
+/* Keep real names and the load state in flow. Only the echoes move. */
+.text-cell, #entity-state { position: relative; }
+.text-echo {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+  text-align: center;
+  color: var(--mint);
+}
+.text-echo::after, [data-refresh="slice"] .text-echo::before {
+  content: attr(data-glyph);
+  position: absolute;
+  inset: 0;
+}
+[data-refresh="decode"] .text-echo::after {
+  text-shadow: 0 0 .36em #9be9c26b, 0 -.55em #bba0ff55;
+}
+[data-refresh="join"] .text-echo::after {
+  text-shadow: -.65em 0 #bba0ff5c;
+}
+[data-refresh="slice"] .text-echo::before {
+  color: var(--purple);
+  clip-path: inset(12% 0 52%);
+  transform: translateX(calc(-1 * var(--shift)));
+}
+[data-refresh="slice"] .text-echo::after {
+  clip-path: inset(53% 0 12%);
+  transform: translateX(var(--shift));
+}
+@media (prefers-reduced-motion: reduce) {
+  .text-echo { display: none; }
+  .text-cell { color: inherit !important; }
+}
 
 .report-column { grid-column: 2; position: relative; min-width: 0; min-height: 0; }
 .report-stream {

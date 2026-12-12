@@ -61,7 +61,7 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
     fonts:{ready:Promise.resolve()},addEventListener:(name,callback)=>listeners.set('document:'+name,callback)};
   const location=new URL(pageUrl);
   const window={localStorage:store,location,sessionStorage:tabStorage,history:{replaceState:(_data,_title,path)=>{location.href=new URL(path,location).href;}},
-    innerWidth:1920,innerHeight:1080,devicePixelRatio:1,addEventListener:(name,callback)=>listeners.set('window:'+name,callback)};
+    performance:{now:()=>clock.now-at},innerWidth:1920,innerHeight:1080,devicePixelRatio:1,addEventListener:(name,callback)=>listeners.set('window:'+name,callback)};
   class TestDate extends Date {constructor(...args){super(...(args.length?args:[clock.now]));}static now(){return clock.now;}}
   const math=Object.create(Math);math.random=random;
   const environment={manual,events:[],cpu:20};
@@ -104,7 +104,13 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
     }
     clock.now=target;await flush();
   };
-  return {clock,elements,environment,store,pending,advance,flush,location,listener:window.wallpaperPropertyListener,metrics,frames,textRects,window,
+  function frame(time=clock.now-at){
+    assert.equal(frames.size,1,'only one animation loop');
+    const [[id,callback]]=frames;
+    frames.delete(id);
+    callback(time);
+  }
+  return {clock,elements,environment,store,pending,advance,flush,location,listener:window.wallpaperPropertyListener,metrics,frames,frame,textRects,window,
     latest:()=>elements.get('report-stream').children[0],state:()=>JSON.parse(store.getItem(key)),
     respond:async(data=metrics())=>{assert(pending.length,'expected an in-flight telemetry request');pending.shift().resolve(data);await flush();},
     reject:async()=>{assert(pending.length,'expected an in-flight telemetry request');pending.shift().reject(new Error('offline'));await flush();},
@@ -133,7 +139,7 @@ async function checkRefresh(){
   const app=await harness({saved:null,manual:true,createCanvas,random:()=>jitter,
     pageUrl:'http://localhost:8765/#music='+'music-test-fixture-'.repeat(2),
     musicFetch:async(url,{method})=>({ok:true,json:async()=>({state:method==='POST'?'playing':'idle'})})});
-  const alpaca=app.elements.get('alpaca'),ctx=alpaca.getContext(),start=app.clock.now;
+  const alpaca=app.elements.get('alpaca'),ctx=alpaca.getContext();
   app.listener.applyUserProperties({ambient:{value:false}});
   let marks,origin;
   ctx.fillText=(bit,x,y)=>{
@@ -147,11 +153,8 @@ async function checkRefresh(){
   async function at(ms){
     if(ms===0)origin=app.clock.now+100;
     await app.advance(origin+ms-app.clock.now);
-    assert.equal(app.frames.size,1);
-    const [[id,callback]]=app.frames;
-    app.frames.delete(id);
     marks={bits:[],slices:0};
-    callback(app.clock.now-start);
+    app.frame();
     return marks;
   }
   const quiet={bits:[],slices:0};
@@ -221,6 +224,101 @@ async function checkRefresh(){
   await at(18200);
   assert.equal(cached.length,base*2,'a real resize rebuilds the body once');
   console.log('PASS: initial assembly, alternating refreshes, speech, reconnect, suspension, motion toggle and character cache.');
+}
+
+async function checkDashboardRefresh(){
+  const app=await harness({manual:true});
+  const el=id=>app.elements.get(id),host=el('device-name'),state=el('entity-state');
+  const flags=()=>[host.dataset.refresh,state.dataset.refresh];
+  const joins=()=>['cpu','memory','io'].map(kind=>el('top-'+kind).children
+    .map(row=>row.children[1]?.children[0]).filter(span=>span?.dataset.refresh==='join').map(span=>span.textContent));
+  const none=[[],[],[]],quiet=[undefined,undefined];
+  const step=async ms=>{await app.advance(ms);app.frame();};
+  async function movingEcho(label,axis){
+    const layer=label.children[0].children[0],before=layer.style.transform,original=label.textContent;
+    assert(before.startsWith('translate'+axis));
+    assert.equal(layer['aria-hidden'],'true');
+    await step(120);
+    assert.notEqual(layer.style.transform,before);
+    assert.match(layer.dataset.glyph,/^[01]$/);
+    assert.equal(label.textContent,original,'binary traces leave the real label intact');
+  }
+  const rows=names=>names.map((name,i)=>({name,count:i+2,cpu:12.5,memory:1048576,io:1024}));
+  async function sample(names,{cpu=20,hostname='Test-Alpaca',memory=['Viewer'],io=['Agent']}={}){
+    if(!app.pending.length)await app.advance(2000);
+    await app.respond({...app.metrics(),cpu,hostname,processes:{available:true,cpu:rows(names),memory:rows(memory),io:rows(io)}});
+    await step(100);
+  }
+  await step(100);
+  assert.equal(state.textContent,'DORMANT');
+  assert.deepEqual(flags(),quiet,'initial placeholders never animate');
+  await sample(['Editor','Shell','Agent','Timer','Viewer']);
+  assert.deepEqual(flags(),['decode','slice']);
+  assert.equal(host.textContent,'Test-Alpaca');
+  assert.deepEqual(joins(),none,'first lists establish per-ranking baselines');
+  await movingEcho(host,'Y');
+  assert.equal(state.children[0].dataset.glyph,'GRAZING');
+  assert(Number(state.children[0].style.opacity)>0);
+  await step(720);
+  assert.deepEqual(flags(),['decode',undefined],'state slices end before the hostname finishes');
+  await step(360);
+  assert.deepEqual(flags(),quiet);
+  assert.equal(host.children.length+state.children.length,0);
+  await sample(['shell','Editor','Agent','Viewer'],{memory:['Editor'],io:['AGENT']});
+  assert.deepEqual(flags(),quiet,'same host and load band stay quiet');
+  assert.deepEqual(joins(),[['Viewer'],['Editor'],[]],'only names entering each visible top four animate');
+  const [rank,name,value]=el('top-cpu').children[3].children;
+  assert.equal(name.children[0].textContent,'Viewer');
+  assert.equal(name.children[1].textContent,'×5');
+  assert([rank,name,name.children[1],value].every(node=>!node.dataset.refresh));
+  await movingEcho(name.children[0],'X');
+  assert.equal(value.textContent,'12.5%');
+  await step(1100);
+  assert.deepEqual(joins(),none);
+  assert.equal(name.children[0].children.length,0);
+  await sample([],{io:['Shell']});
+  assert.deepEqual(joins(),[[],['Viewer'],['Shell']],'a missing CPU list does not reset the other rankings');
+  await sample(['Browser'],{hostname:'New-Host',cpu:82});
+  assert.deepEqual(joins(),[[],[],['Agent']],'the first valid CPU list after a gap is a new baseline');
+  assert.deepEqual(flags(),['decode','slice']);
+  assert.deepEqual([host.textContent,state.textContent,el('cpu').textContent],['New-Host','BUSY','82']);
+  app.listener.applyUserProperties({motion:{value:false}});
+  assert.deepEqual(flags(),quiet);assert.deepEqual(joins(),none);
+  await sample(['Other']);
+  assert.deepEqual(flags(),quiet);assert.deepEqual(joins(),none);
+  app.listener.applyUserProperties({motion:{value:true}});
+  await sample(['Shell'],{cpu:30,hostname:'Renamed'});
+  assert.deepEqual(flags(),['decode','slice']);
+  app.listener.setPaused(true);
+  assert.deepEqual(flags(),quiet);assert.deepEqual(joins(),none);
+  app.listener.setPaused(false);
+  await sample(['Player'],{memory:['Browser'],io:['Editor']});
+  assert.deepEqual(joins(),none,'resume discards pre-pause rankings');
+  await app.advance(2000);await app.reject();await step(100);
+  assert.equal(state.textContent,'DORMANT');assert.equal(el('cpu').textContent,'--');
+  await sample(['Terminal']);
+  assert.deepEqual(joins(),none,'reconnect does not animate the whole list');
+  app.listener.applyGeneralProperties({fps:1});
+  await sample(['Slow'],{cpu:84,hostname:'Other-Host'});
+  assert.deepEqual(flags(),quiet);assert.deepEqual(joins(),none);
+  assert.equal(host.textContent,'Other-Host','a low FPS limit cannot leave names half decoded');
+  app.listener.applyGeneralProperties({fps:15});
+  const longName='Archive'.repeat(30)+'测试';
+  await sample([longName]);
+  const longLabel=el('top-cpu').children[0].children[1];
+  assert.equal(longLabel.title,longName);
+  assert.equal(longLabel.children[0].textContent,longName);
+  assert(longLabel.children[0].children.length<=65,'bound the number of animated glyphs');
+  await step(1000);
+  assert.equal(longLabel.textContent,longName+'×2');
+
+  const periodic=await harness(),title=periodic.elements.get('device-name');
+  for(const ms of [100,1200,57800]){await periodic.advance(ms);periodic.frame();}
+  assert.equal(title.dataset.refresh,undefined);
+  await periodic.advance(1000);periodic.frame();
+  assert.equal(title.dataset.refresh,'decode','an unchanged hostname refreshes after one minute at minimum jitter');
+  assert.equal(title.textContent,'Test-Alpaca');
+  console.log('PASS: hostname decoding, state transitions, per-list entrants, preserved readings and animation cleanup.');
 }
 
 (async()=>{
@@ -373,12 +471,7 @@ async function checkRefresh(){
   const offset=layer=>Number(layer.style.transform.match(/, ([-.\d]+)px,/)[1]);
   const screenY=p=>p.y+offset(p.layer);
   const masked=(x,y)=>covered.some(b=>x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h);
-  function frame(time){
-    assert.equal(screen.frames.size,1,'only one animation loop');
-    const [[id,callback]]=screen.frames;
-    screen.frames.delete(id);
-    callback(time);
-  }
+  const {frame}=screen;
   screen.listener.applyGeneralProperties({fps:120});
   frame(100);
   const start=rain.map(offset);
@@ -435,6 +528,7 @@ async function checkRefresh(){
   assert.equal(backgrounds,15,'one refresh on resume without replaying the gap');
   console.log('PASS: sensor gaps, load bands, rankings, GPU memory, frame cap, background cache and animation suspension.');
   await checkRefresh();
+  await checkDashboardRefresh();
 
   const requested=await harness(),ask=requested.elements.get('ask-alpaca');
   assert.equal(ask.disabled,false,'an explicit request need not wait for the automatic idle deadline');
