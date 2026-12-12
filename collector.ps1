@@ -6,8 +6,6 @@ try { $listener.Start() } catch { Write-Error "Cannot open port $Port. Another c
 $script:sequence = 0
 $script:cached = $null
 $script:lastSample = [datetime]::MinValue
-$script:lastNetwork = @{}
-$script:lastNetworkTime = [datetime]::UtcNow
 $script:bootTime = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
 $script:hostname = [System.Net.Dns]::GetHostName()
 . (Join-Path $PSScriptRoot 'telemetry-extra.ps1')
@@ -55,22 +53,7 @@ function Get-Telemetry {
         $disk = Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Filter "Name='_Total'" -ErrorAction Stop
         if ($disk) { $diskRead = [double]$disk.DiskReadBytesPersec; $diskWrite = [double]$disk.DiskWriteBytesPersec }
     } catch { }
-    $networkNow = [datetime]::UtcNow
-    $elapsed = [math]::Max(0.001, ($networkNow - $script:lastNetworkTime).TotalSeconds)
-    $rx = 0.0; $tx = 0.0; $count = 0; $nextNetwork = @{}
-    foreach ($adapter in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
-        if ($adapter.OperationalStatus -ne 'Up' -or $adapter.NetworkInterfaceType -eq 'Loopback' -or $adapter.NetworkInterfaceType -eq 'Tunnel') { continue }
-        try {
-            $stats = $adapter.GetIPStatistics(); $count++
-            $nextNetwork[$adapter.Id] = @([double]$stats.BytesReceived, [double]$stats.BytesSent)
-            if ($script:lastNetwork.ContainsKey($adapter.Id)) {
-                $previous = $script:lastNetwork[$adapter.Id]
-                $rx += [math]::Max(0, ([double]$stats.BytesReceived - $previous[0]) / $elapsed)
-                $tx += [math]::Max(0, ([double]$stats.BytesSent - $previous[1]) / $elapsed)
-            }
-        } catch { }
-    }
-    $script:lastNetwork = $nextNetwork; $script:lastNetworkTime = $networkNow
+    $network = Get-NetworkTelemetry
     $gpu = Get-GpuTelemetry
     $rankings = Get-ProcessRankings $cores.Count
     Update-SystemEvents
@@ -89,7 +72,7 @@ function Get-Telemetry {
         timestamp = [datetime]::UtcNow.ToString('o'); sequence = $script:sequence; hostname = $script:hostname
         cpu = [math]::Min(100, [math]::Max(0, [double]$totalCpu.PercentProcessorTime)); cores = $cores
         memory = @{ total = $memoryTotal; used = $memoryUsed; percent = [math]::Round($memoryUsed / $memoryTotal * 100, 1) }
-        network = @{ rx = [math]::Round($rx, 1); tx = [math]::Round($tx, 1); interfaces = $count }
+        network = $network
         disk = @{ read = $diskRead; write = $diskWrite }
         gpu = $gpu; processes = $rankings
         volumes = $volumes

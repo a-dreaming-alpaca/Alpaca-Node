@@ -6,6 +6,8 @@ $script:eventLogsAvailable = $false
 $script:lastExtraScan = [datetime]::MinValue
 $script:physicalIds = @{}
 $script:adapterStates = $null
+$script:lastNetwork = @{}
+$script:lastNetworkTime = [datetime]::UtcNow
 $script:trafficStatePath = Join-Path $PSScriptRoot 'traffic-state.json'
 $script:trafficLedger = @{}
 $script:bootKey = $script:bootTime.ToUniversalTime().ToString('o')
@@ -147,6 +149,40 @@ function Update-SystemEvents {
         }
     } catch { }
     $script:systemEvents = @($script:systemEvents | Sort-Object { $_.timestamp } -Descending | Select-Object -First 12)
+}
+
+function Get-NetworkRates([hashtable]$Previous, [hashtable]$Current, [double]$Seconds) {
+    # A partial total would make an adapter change or counter reset look like idle time.
+    $rates = @{ rx=$null; tx=$null; interfaces=$Current.Count }
+    if ($Seconds -le 0 -or $Current.Count -eq 0 -or $Previous.Count -ne $Current.Count) { return $rates }
+    $rx = 0.0; $tx = 0.0
+    foreach ($id in $Current.Keys) {
+        $before = $Previous[$id]
+        $after = $Current[$id]
+        if ($null -eq $before -or $after.rx -lt $before.rx -or $after.tx -lt $before.tx) { return $rates }
+        $rx += $after.rx - $before.rx
+        $tx += $after.tx - $before.tx
+    }
+    $rates.rx = [math]::Round($rx / $Seconds, 1)
+    $rates.tx = [math]::Round($tx / $Seconds, 1)
+    return $rates
+}
+
+function Get-NetworkTelemetry {
+    $now = [datetime]::UtcNow
+    $current = @{}
+    foreach ($adapter in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        if ($adapter.OperationalStatus -ne 'Up' -or $adapter.NetworkInterfaceType -in 'Loopback','Tunnel') { continue }
+        try {
+            $stats = $adapter.GetIPStatistics()
+            $current[$adapter.Id] = @{ rx=[double]$stats.BytesReceived; tx=[double]$stats.BytesSent }
+        } catch { }
+    }
+    $elapsed = ($now - $script:lastNetworkTime).TotalSeconds
+    $rates = Get-NetworkRates $script:lastNetwork $current $elapsed
+    $script:lastNetwork = $current
+    $script:lastNetworkTime = $now
+    return $rates
 }
 
 function Get-BootTraffic {
