@@ -44,7 +44,7 @@ function savedMemory(){
     latest:{text:'A quiet remembered quotation.',kind:'quote',author:'Course author',source:'lesson.pdf',time:epoch+100000}};
 }
 async function harness({saved=savedMemory(),store=storage(saved),at=epoch+3600000,manual=false,
-  pageUrl='http://localhost:8765/',tabStorage=storage(),musicFetch,ignoreAbort=false}={}){
+  pageUrl='http://localhost:8765/',tabStorage=storage(),musicFetch,ignoreAbort=false,createCanvas,random=()=>0}={}){
   const clock={now:at},elements=new Map(),selectors=new Map(),listeners=new Map(),timers=new Map(),pending=[];
   const frames=new Map();
   let timerId=0;
@@ -54,7 +54,8 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
   for(const selector of ['main','.report-column','.telemetry-grid .stat-row','.workspace','.telemetry-grid','.session-info','.system-events'])selectors.set(selector,new Element());
   const body=new Element('body');
   const textRects=[];
-  const document={body,hidden:false,getElementById:id=>elements.get(id),querySelector:selector=>selectors.get(selector),createElement:tag=>new Element(tag),
+  const document={body,hidden:false,getElementById:id=>elements.get(id),querySelector:selector=>selectors.get(selector),
+    createElement:tag=>tag==='canvas'&&createCanvas?createCanvas():new Element(tag),
     createTreeWalker:()=>({currentNode:{nodeValue:'test readout'},nextNode(){return !this.visited&&(this.visited=true);}}),
     createRange:()=>({selectNodeContents(){},getClientRects:()=>textRects}),
     fonts:{ready:Promise.resolve()},addEventListener:(name,callback)=>listeners.set('document:'+name,callback)};
@@ -62,7 +63,7 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
   const window={localStorage:store,location,sessionStorage:tabStorage,history:{replaceState:(_data,_title,path)=>{location.href=new URL(path,location).href;}},
     innerWidth:1920,innerHeight:1080,devicePixelRatio:1,addEventListener:(name,callback)=>listeners.set('window:'+name,callback)};
   class TestDate extends Date {constructor(...args){super(...(args.length?args:[clock.now]));}static now(){return clock.now;}}
-  const math=Object.create(Math);math.random=()=>0;
+  const math=Object.create(Math);math.random=random;
   const environment={manual,events:[],cpu:20};
   const metrics=()=>({timestamp:new Date(clock.now).toISOString(),hostname:'Test-Alpaca',cpu:environment.cpu,cores:[20,20],memory:{percent:50,total:8*1073741824,used:4*1073741824},
     gpu:{source:'test',name:'Test GPU',utilization:10,memoryUsed:1073741824,memoryTotal:4*1073741824},network:{rx:0,tx:0},disk:{read:0,write:0},uptime:7200,volumes:[],events:{available:true,items:environment.events}});
@@ -108,6 +109,118 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
     respond:async(data=metrics())=>{assert(pending.length,'expected an in-flight telemetry request');pending.shift().resolve(data);await flush();},
     reject:async()=>{assert(pending.length,'expected an in-flight telemetry request');pending.shift().reject(new Error('offline'));await flush();},
     event:name=>listeners.get(name)?.({persisted:true})};
+}
+
+async function checkRefresh(){
+  // Give the outline a sparse mask on the renderer's sampling grid. Blank masks
+  // would let a broken animation pass without moving a single digit.
+  const cached=[];
+  function createCanvas(){
+    const canvas=new Element('canvas'),ctx=canvas.getContext();
+    const blank=ctx.getImageData;
+    ctx.bezierCurveTo=()=>{ctx.outline=true;};
+    ctx.getImageData=()=>{
+      const image=blank();
+      if(ctx.outline){
+        for(let y=45;y<=525;y+=24)for(const x of [69,129,289,349])image.data[(y*420+x)*4+3]=255;
+      }
+      return image;
+    };
+    ctx.fillText=(bit,x,y)=>cached.push({bit,x,y});
+    return canvas;
+  }
+  let jitter=0;
+  const app=await harness({saved:null,manual:true,createCanvas,random:()=>jitter,
+    pageUrl:'http://localhost:8765/#music='+'music-test-fixture-'.repeat(2),
+    musicFetch:async(url,{method})=>({ok:true,json:async()=>({state:method==='POST'?'playing':'idle'})})});
+  const alpaca=app.elements.get('alpaca'),ctx=alpaca.getContext(),start=app.clock.now;
+  app.listener.applyUserProperties({ambient:{value:false}});
+  let marks,origin;
+  ctx.fillText=(bit,x,y)=>{
+    if(ctx.fillStyle==='#9BE9C2'&&ctx.globalAlpha>0)marks.bits.push({bit,x,y});
+  };
+  ctx.fillRect=(x,y,width)=>{
+    if(ctx.fillStyle==='#9BE9C2'&&Math.abs(width)>1)marks.slices++;
+  };
+  // Sample relative to the first rendered frame of each action. The existing
+  // fake clock drives telemetry, while RAF also needs a monotonic timestamp.
+  async function at(ms){
+    if(ms===0)origin=app.clock.now+100;
+    await app.advance(origin+ms-app.clock.now);
+    assert.equal(app.frames.size,1);
+    const [[id,callback]]=app.frames;
+    app.frames.delete(id);
+    marks={bits:[],slices:0};
+    callback(app.clock.now-start);
+    return marks;
+  }
+  const quiet={bits:[],slices:0};
+  const displaced=(frame,axis)=>frame.bits.some(p=>cached.every(q=>Math.abs(p[axis]-q[axis])>1));
+  const sliced=frame=>frame.slices>0&&displaced(frame,'x');
+  const gathered=frame=>!frame.slices&&displaced(frame,'y');
+  await at(0);
+  const base=cached.length;
+  assert(base>0);
+  assert(gathered(await at(1150)),'startup assembles the outline');
+  assert.deepEqual(await at(2700),quiet);
+  app.environment.manual=false;await app.respond();
+  await at(2800);
+  assert.deepEqual(await at(3400),quiet,'first connection is not a reconnect or speech effect');
+  app.elements.get('music-main').click();await app.flush();
+  assert.equal(app.elements.get('music-actions').dataset.playing,'true');
+  await at(3500);
+  assert.deepEqual(await at(4300),quiet,'starting music only triggers a glance');
+  assert.deepEqual(await at(11900),quiet);
+  await at(12000);
+  assert(sliced(await at(12900)),'first daily refresh slices the outline');
+  assert.deepEqual(await at(14000),quiet);
+  await at(24000);
+  const second=await at(25150);
+  assert(gathered(second),'second daily refresh gathers the digits');
+  app.listener.setPaused(true);
+  assert.equal(app.frames.size,0);
+  await app.advance(60000);
+  app.listener.setPaused(false);await app.flush();
+  assert.deepEqual(await at(0),second,'paused time does not advance or restart the current effect');
+  assert.deepEqual(await at(1800),quiet);
+  app.elements.get('ask-alpaca').click();
+  await at(0);
+  const left=await at(450),right=await at(1100);
+  const meanX=frame=>frame.bits.reduce((sum,p)=>sum+p.x,0)/frame.bits.length;
+  assert(meanX(left)<250&&meanX(right)>250,'speech moves the highlight left to right');
+  await at(9000);
+  assert.deepEqual(await at(9900),quiet,'speech postpones the next daily refresh');
+  await at(12000);
+  assert(sliced(await at(12900)),'speech preserves the next daily effect');
+
+  app.environment.manual=true;
+  await app.advance(2000);await app.reject();
+  await app.advance(2000);app.environment.manual=false;await app.respond();
+  await at(0);
+  assert(sliced(await at(540)),'a real reconnection starts with slices');
+  assert(gathered(await at(2230)),'reconnection ends with assembly');
+  assert.deepEqual(await at(3900),quiet);
+  assert.equal(cached.length,base,'refreshes and connectivity reuse the cached body');
+  await at(12000);
+  assert(gathered(await at(13150)),'reconnection preserves the daily rotation');
+  jitter=0.9999;
+  app.listener.applyUserProperties({motion:{value:false}});
+  assert.deepEqual(await at(13250),quiet,'disabling animation clears the current effect');
+  assert.equal(app.elements.get('ask-alpaca').disabled,false);
+  app.elements.get('ask-alpaca').click();
+  await at(13350);
+  app.listener.applyUserProperties({motion:{value:true}});
+  await at(0);
+  assert.deepEqual(await at(750),quiet,'re-enabling does not replay speech from static mode');
+  await at(12000);
+  assert.deepEqual(await at(12900),quiet,'re-enabling starts a fresh randomized wait');
+  await at(16000);
+  assert(sliced(await at(16900)),'daily effects resume at the upper end of the wait');
+  assert.equal(cached.length,base);
+  alpaca.getBoundingClientRect=()=>({left:0,top:100,width:600,height:500});
+  await at(18200);
+  assert.equal(cached.length,base*2,'a real resize rebuilds the body once');
+  console.log('PASS: initial assembly, alternating refreshes, speech, reconnect, suspension, motion toggle and character cache.');
 }
 
 (async()=>{
@@ -321,6 +434,7 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
   assert(rain.every((layer,i)=>offset(layer)>pausedRain[i]),'rain resumes even with a static alpaca');
   assert.equal(backgrounds,15,'one refresh on resume without replaying the gap');
   console.log('PASS: sensor gaps, load bands, rankings, GPU memory, frame cap, background cache and animation suspension.');
+  await checkRefresh();
 
   const requested=await harness(),ask=requested.elements.get('ask-alpaca');
   assert.equal(ask.disabled,false,'an explicit request need not wait for the automatic idle deadline');

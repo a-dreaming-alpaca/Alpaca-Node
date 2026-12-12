@@ -46,6 +46,8 @@
     if (!items.length) return;
     latest = items[items.length - 1];
     view.show(items);
+    // Startup and telemetry recovery have their own animation sequences.
+    if (latest.kind !== 'link') renderer.speak();
     renderer.glance(8000);
     remember();
   }

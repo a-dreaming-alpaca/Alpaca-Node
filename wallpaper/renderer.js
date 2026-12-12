@@ -139,18 +139,159 @@
     ctx.textBaseline = 'middle';
   }
 
-  // The points are sorted vertically. Skip straight to the narrow visible stripe.
-  function drawScan(ctx, points, scan, scale, ox, oy) {
-    let low = 0, high = points.length;
-    while (low < high) {
-      const mid = (low + high) >> 1;
-      if (points[mid].y < scan - 6) low = mid + 1;
-      else high = mid;
+  const clamp = value => Math.max(0, Math.min(1, value));
+  function smooth(value) {
+    const u = clamp(value);
+    return u * u * (3 - 2 * u);
+  }
+
+  function noise(key) {
+    const n = Math.sin(key * 17.193 + 92.74) * 41715.945;
+    return n - Math.floor(n);
+  }
+
+  // Keep each bit on the same trajectory from one frame to the next. The
+  // original masks and cached body remain untouched, including the hollow face.
+  function refreshPoints(body) {
+    return body.flatMap(layer => layer.points.map(p => {
+      const row = (p.y - 9) / 6;
+      const key = row * 85 + (p.x - 9) / 5;
+      const h = noise(key), q = noise(key + 4321);
+      return {
+        ...p, row, h, q, color: layer.color, inverse: p.bit === '0' ? '1' : '0',
+        fall: 0.06 + 0.6 * p.y / height + 0.14 * q,
+        speak: 0.06 + 0.6 * p.x / width + 0.14 * q,
+        dx: (h - 0.5) * (52 + 108 * q), dy: 49 + 97 * h
+      };
+    }));
+  }
+
+  function createRefresh(body, palette) {
+    const points = refreshPoints(body);
+    const moving = [];
+    const interval = () => 12000 + Math.random() * 4000;
+    const sequences = {
+      startup: [{ draw: gather, ms: 2550, strength: 1, power: 1 }],
+      glitch: [{ draw: slice, ms: 1850, strength: 0.8, power: 1 }],
+      gather: [{ draw: gather, ms: 2550, strength: 0.8, power: 1 }],
+      speech: [{ draw: gather, ms: 1800, strength: 0.52, power: 0.9 }],
+      reconnect: [
+        { draw: slice, ms: 1080, strength: 1.22, power: 1.32 },
+        { draw: gather, ms: 2450, strength: 1.08, power: 1.14 }
+      ]
+    };
+    let kind = 'startup', next = interval(), age = 0, previous = null, turn = 0;
+
+    // Reports and reconnects restart the quiet interval without consuming the
+    // next daily effect. Only the renderer's active frame clock advances it.
+    function start(effect) {
+      kind = effect;
+      age = 0;
+      previous = null;
+      next = interval();
     }
-    for (let i = low; i < points.length && points[i].y < scan + 6; i++) {
-      const p = points[i];
-      ctx.fillText(p.bit === '0' ? '1' : '0', ox + p.x * scale, oy + p.y * scale);
+
+    function draw(ctx, t, scale, ox, oy) {
+      if (previous !== null) age += t - previous;
+      previous = t;
+      if (age >= next) {
+        turn = (turn + 1) % 4;
+        start(turn % 2 ? 'glitch' : 'gather');
+        previous = t;
+      }
+      if (!kind) return 0;
+      let elapsed = age;
+      for (const step of sequences[kind]) {
+        if (elapsed < step.ms) {
+          ctx.fillStyle = palette.background;
+          return step.draw(elapsed / step.ms, step, bit, dim, streak);
+        }
+        elapsed -= step.ms;
+      }
+      kind = null;
+      return 0;
+
+      function bit(x, y, glyph, color, alpha) {
+        ctx.globalAlpha = clamp(alpha);
+        ctx.fillStyle = color;
+        ctx.fillText(glyph, ox + x * scale, oy + y * scale);
+      }
+
+      function streak(x, y, length, alpha) {
+        ctx.fillStyle = palette.scan;
+        ctx.globalAlpha = alpha;
+        ctx.fillRect(ox + x * scale, oy + y * scale, length * scale, 1.25 * scale);
+      }
+
+      // Fade the original cells before drawing any displaced bits, so the
+      // neighbouring cells cannot erase one another's trails.
+      function dim(p, amount) {
+        ctx.globalAlpha = 0.87 * amount;
+        ctx.fillRect(ox + (p.x - 2.5) * scale, oy + (p.y - 3) * scale, 5 * scale, 6 * scale);
+      }
     }
+
+    function slice(u, { strength, power }, bit, dim, streak) {
+      const reverse = kind === 'glitch' && turn === 3;
+      const scan = (reverse ? 1 - u : u) * 805 - 115;
+      moving.length = 0;
+      for (const p of points) {
+        const delta = scan - p.y + (reverse ? -0.17 : 0.17) * (p.x - width / 2);
+        if (Math.abs(delta) > 102) continue;
+        p.delta = delta;
+        p.dim = smooth(1 - Math.abs(delta) / 102);
+        dim(p, p.dim);
+        moving.push(p);
+      }
+      const flick = Math.floor(u * 45);
+      for (const p of moving) {
+        const strip = Math.floor(p.row / 2);
+        const offset = (noise(strip * 4 + Math.floor(flick / 3)) - 0.5) * 54;
+        const shift = (offset + Math.sin(p.delta * 0.12) * 6) * p.dim * strength;
+        const alt = (flick + p.row) % 2 ? '1' : '0';
+        bit(p.x - shift * 0.68, p.y + 2, alt, palette.role, p.dim * 0.72 * power);
+        bit(p.x + shift * 1.42, p.y - 1, p.inverse, palette.scan, p.dim * 0.94 * power);
+        bit(p.x + shift, p.y, p.dim > 0.28 ? alt : p.bit, p.dim > 0.57 ? palette.face : p.color, p.dim);
+        if (p.dim > 0.45 && p.q > 0.66) {
+          streak(p.x + shift, p.y, -1.9 * shift, 0.54 * p.dim * power);
+        }
+      }
+      return smooth(1 - Math.abs(scan - 251) / 110);
+    }
+
+    function gather(u, { strength, power }, bit, dim) {
+      const phase = u * 1.28;
+      moving.length = 0;
+      for (const p of points) {
+        const delta = phase - (kind === 'speech' ? p.speak : p.fall);
+        if (delta > 0.22) continue;
+        if (delta < -0.24 && kind !== 'startup') continue;
+        if (delta < 0.07) dim(p, kind === 'startup' ? 1 : smooth((delta + 0.24) / 0.09));
+        if (delta < -0.24) continue;
+        p.delta = delta;
+        moving.push(p);
+      }
+      for (const p of moving) {
+        const arrive = clamp((p.delta + 0.22) / 0.29);
+        if (arrive >= 1) {
+          const flash = 1 - (p.delta - 0.07) / 0.15;
+          bit(p.x, p.y, p.inverse, flash > 0.78 ? palette.face : palette.scan, flash * power);
+          continue;
+        }
+        const off = (1 - arrive) ** 2;
+        const x = p.x + p.dx * strength * off + Math.sin(arrive * Math.PI) * 8 * (p.q - 0.5);
+        const y = p.y - p.dy * strength * off;
+        const alpha = (0.35 + 0.65 * arrive) * clamp(1.4 + 5 * p.delta);
+        if (p.h > 0.64 && arrive < 0.86) {
+          bit(x + p.dx * strength * 0.18, y - 12, p.bit, palette.scan, 0.28 * alpha * power);
+          bit(x + p.dx * strength * 0.30, y - 24, p.inverse, palette.role, 0.18 * alpha * power);
+        }
+        bit(x, y, arrive > 0.82 ? p.bit : p.inverse, arrive > 0.57 ? palette.face : palette.scan, alpha * power);
+      }
+      return smooth(1 - Math.abs(phase - 0.53) / 0.22);
+    }
+
+    return { draw, start, pause() { previous = null; } };
   }
 
   // Measure the visible text runs so rain can still fall in the gaps between
@@ -220,11 +361,11 @@
     const palette = themePalette();
     const body = bodyTemplates(palette);
     const eyes = eyeTemplates();
-    const scanPoints = [...body[0].points, ...body[1].points].sort((a, b) => a.y - b.y || a.x - b.x);
+    const refresh = createRefresh(body, palette);
     const base = document.createElement('canvas');
     let baseKey = '', staticKey = '', rainSize = '';
     let rainTime = 0, rainLast = null, rainFrame = -1;
-    let online = false, loadBand = '', glanceUntil = 0;
+    let online = false, hasBeenOnline = false, loadBand = '', glanceUntil = 0;
     let motion = true, ambient = true;
     let frameId = null, lastFrame = 0, fps = maxFps;
 
@@ -254,7 +395,7 @@
 
       const scale = Math.min(w / width, h / height) * 0.94;
       const ox = (w - width * scale) / 2, oy = (h - height * scale) / 2;
-      // Load and connectivity change the eyes only, so reuse the body until resize.
+      // Eyes and refresh effects are overlays. Only a resize rebuilds the body.
       if (baseKey !== sizeKey) {
         paintBase(w, h, scale, ox, oy);
         baseKey = sizeKey;
@@ -273,15 +414,15 @@
       ctx.translate(sway * scale, breathe * scale);
       ctx.drawImage(base, 0, 0, w, h);
       setGlyphFont(ctx, scale);
+      const spark = motion ? refresh.draw(ctx, t, scale, ox, oy) : 0;
+      if (spark > 0 && online && !blink && !busy) {
+        ctx.shadowColor = palette.scan;
+        ctx.shadowBlur = 9 * spark * scale * alpaca.width / w;
+      }
       ctx.fillStyle = busy ? palette.warning : palette.face;
       for (const p of eyes[eyeState]) {
         ctx.globalAlpha = 0.7 + 0.3 * p.alpha;
         ctx.fillText(eyeState === 'CLOSED' ? '=' : p.bit, ox + (p.x + gaze) * scale, oy + p.y * scale);
-      }
-      ctx.globalAlpha = 1;
-      if (online && motion) {
-        ctx.fillStyle = palette.scan;
-        drawScan(ctx, scanPoints, (seconds * 30) % (height + 100) - 50, scale, ox, oy);
       }
       ctx.restore();
     }
@@ -332,6 +473,7 @@
       } else if (!active && frameId !== null) {
         cancelAnimationFrame(frameId);
         frameId = null;
+        refresh.pause();
         rainLast = null;
         rainFrame = -1;
       }
@@ -343,6 +485,7 @@
         if (Number.isFinite(value)) fps = Math.max(1, Math.min(maxFps, value));
       },
       setOptions(options) {
+        if (motion && options.motion === false) refresh.start(null);
         motion = options.motion ?? motion;
         ambient = options.ambient ?? ambient;
         if (!ambient) {
@@ -353,8 +496,13 @@
         }
       },
       setStatus(status) {
+        if (motion && status.online && !online && hasBeenOnline) refresh.start('reconnect');
         online = status.online;
+        if (online) hasBeenOnline = true;
         loadBand = status.loadBand;
+      },
+      speak() {
+        if (motion) refresh.start('speech');
       },
       glance(ms) {
         glanceUntil = Math.max(glanceUntil, Date.now() + ms);
