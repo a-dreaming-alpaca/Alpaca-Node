@@ -44,8 +44,9 @@ function savedMemory(){
     latest:{text:'A quiet remembered quotation.',kind:'quote',author:'Course author',source:'lesson.pdf',time:epoch+100000}};
 }
 async function harness({saved=savedMemory(),store=storage(saved),at=epoch+3600000,manual=false,
-  pageUrl='http://localhost:8765/',tabStorage=storage(),musicFetch}={}){
+  pageUrl='http://localhost:8765/',tabStorage=storage(),musicFetch,ignoreAbort=false}={}){
   const clock={now:at},elements=new Map(),selectors=new Map(),listeners=new Map(),timers=new Map(),pending=[];
+  const frames=new Map();
   let timerId=0;
   const html=fs.readFileSync('wallpaper/index.html','utf8');
   for(const [,id] of html.matchAll(/\bid="([^"]+)"/g))elements.set(id,new Element(id==='alpaca'||id==='ambient'?'canvas':id==='ask-alpaca'?'button':'div'));
@@ -71,16 +72,21 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
     const signal=options.signal;
     if(!environment.manual)return Promise.resolve({ok:true,json:async()=>metrics()});
     return new Promise((resolve,reject)=>{
-      const request={resolve:data=>resolve({ok:true,json:async()=>data}),reject};pending.push(request);
-      signal?.addEventListener('abort',()=>{const index=pending.indexOf(request);if(index>=0)pending.splice(index,1);reject(new Error('aborted'));},{once:true});
+      const request={signal,resolve:data=>resolve({ok:true,json:async()=>data}),reject};pending.push(request);
+      // Simulate a transport that can still deliver a response after cancellation.
+      if(!ignoreAbort)signal?.addEventListener('abort',()=>{const index=pending.indexOf(request);if(index>=0)pending.splice(index,1);reject(new Error('aborted'));},{once:true});
     });
   };
   const scope={document,window,Date:TestDate,Math:math,console,AbortController,URLSearchParams,fetch,
-    getComputedStyle:()=>({getPropertyValue:()=>''}),ResizeObserver:class{observe(){}},requestAnimationFrame:()=>1,
+    getComputedStyle:()=>({getPropertyValue:()=>''}),ResizeObserver:class{observe(){}},
+    requestAnimationFrame:callback=>{frames.set(++timerId,callback);return timerId;},
+    cancelAnimationFrame:id=>frames.delete(id),
     setTimeout:(callback,delay)=>schedule(callback,delay),clearTimeout:id=>timers.delete(id),
     setInterval:(callback,delay)=>schedule(callback,delay,delay),clearInterval:id=>timers.delete(id)};
   vm.createContext(scope);
-  for(const file of ['reports.js','memory.js','music.js','app.js'])vm.runInContext(fs.readFileSync('wallpaper/'+file,'utf8'),scope,{filename:file});
+  for(const [,file] of html.matchAll(/<script src="([\w.-]+\.js)"><\/script>/g)){
+    vm.runInContext(fs.readFileSync('wallpaper/'+file,'utf8'),scope,{filename:file});
+  }
   const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
   await flush();
   const advance=async(milliseconds)=>{
@@ -94,7 +100,7 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
     }
     clock.now=target;await flush();
   };
-  return {clock,elements,environment,store,pending,advance,flush,location,listener:window.wallpaperPropertyListener,
+  return {clock,elements,environment,store,pending,advance,flush,location,listener:window.wallpaperPropertyListener,metrics,frames,
     latest:()=>elements.get('report-stream').children[0],state:()=>JSON.parse(store.getItem(key)),
     respond:async(data=metrics())=>{assert(pending.length,'expected an in-flight telemetry request');pending.shift().resolve(data);await flush();},
     reject:async()=>{assert(pending.length,'expected an in-flight telemetry request');pending.shift().reject(new Error('offline'));await flush();},
@@ -137,7 +143,7 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
   await paused.advance(38000);assert.equal(paused.latest().children.find(item=>item.tagName==='P').textContent,'“'+seed.latest.text+'”');
   await paused.advance(2000);assert.notEqual(paused.latest().children.find(item=>item.tagName==='P').textContent,'“'+seed.latest.text+'”','idle speech resumes when its preserved wait expires');
 
-  const held=await harness({manual:true});held.listener.setPaused(true);
+  const held=await harness({manual:true,ignoreAbort:true});held.listener.setPaused(true);
   const heldMemory=held.store.getItem(key),heldText=held.latest().textContent;
   await held.advance(1000);held.environment.cpu=95;await held.respond();
   assert.equal(held.latest().textContent,heldText,'an in-flight success cannot speak after pause');
@@ -146,12 +152,12 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
   held.environment.manual=false;held.listener.setPaused(false);await held.flush();
   assert.equal(held.elements.get('connection').textContent,'TELEMETRY CONNECTED');
 
-  const rejected=await harness();rejected.environment.manual=true;await rejected.advance(2000);
+  const rejected=await harness({ignoreAbort:true});rejected.environment.manual=true;await rejected.advance(2000);
   rejected.listener.setPaused(true);const textBeforeRejection=rejected.latest().textContent;
   await rejected.reject();
   assert.equal(rejected.latest().textContent,textBeforeRejection,'an in-flight failure cannot replace a paused latest report with a false link-loss message');
 
-  const hidden=await harness({manual:true});hidden.event('window:pagehide');
+  const hidden=await harness({manual:true,ignoreAbort:true});hidden.event('window:pagehide');
   const hiddenMemory=hidden.store.getItem(key),hiddenText=hidden.latest().textContent;
   await hidden.respond();
   assert.equal(hidden.store.getItem(key),hiddenMemory,'a suspended page keeps the frozen lifecycle snapshot');
@@ -160,6 +166,110 @@ async function harness({saved=savedMemory(),store=storage(saved),at=epoch+360000
   hidden.listener.applyUserProperties({personality:{value:'standard'}});
   assert.equal(hidden.state().core.chatterRemainingMs,60000,'a restored page resumes its stored remaining wait');
   console.log('PASS: actual app memory reload, heartbeat and timestamp retention, property mapping, persistence switch, paused countdowns and in-flight request isolation.');
+
+  for(const pause of ['host','page'])for(const success of [true,false])for(const freshFirst of [true,false]){
+    const t=await harness({ignoreAbort:true});
+    t.environment.manual=true;
+    await t.advance(2000);
+    const old=t.pending.shift(),stale={...t.metrics(),cpu:95};
+    if(pause==='host')t.listener.setPaused(true);else t.event('window:pagehide');
+    await t.advance(1000);
+    if(pause==='host')t.listener.setPaused(false);else t.event('window:pageshow');
+    await t.flush();
+    assert.equal(t.pending.length,1,'resume starts a fresh request even while the old one is unresolved');
+    assert.equal(old.signal.aborted,true);
+    t.environment.cpu=32;
+    if(freshFirst)await t.respond();
+    const before=t.store.getItem(key);
+    await t.advance(500);
+    if(success)old.resolve(stale);else old.reject(new Error('late error'));
+    await t.flush();
+    assert.equal(t.elements.get('cpu').textContent,freshFirst?'32':'20');
+    assert.equal(t.elements.get('connection').textContent,'TELEMETRY CONNECTED');
+    assert.equal(t.store.getItem(key),before,'old responses cannot modify remembered reports');
+    if(!freshFirst)await t.respond();
+    assert.equal(t.elements.get('cpu').textContent,'32');
+    await t.advance(freshFirst?1500:2000);
+    assert.equal(t.pending.length,1,'only the new request determines the next poll time');
+    await t.advance(1000);
+    assert.equal(t.pending.length,1,'a late completion never creates a second poll loop');
+  }
+  const overlap=await harness({manual:true});
+  overlap.listener.setPaused(true);
+  overlap.event('window:pagehide');
+  overlap.listener.setPaused(false);
+  await overlap.advance(14000);
+  assert.equal(overlap.pending.length,0,'host resume alone cannot undo page suspension');
+  overlap.event('window:pageshow');
+  overlap.listener.setPaused(false);
+  assert.equal(overlap.pending.length,1);
+  await overlap.respond();
+  await overlap.advance(14000);
+  assert.equal(overlap.elements.get('connection').textContent,'TELEMETRY OFFLINE','a real timeout still disconnects');
+  await overlap.advance(2000);
+  await overlap.respond();
+  assert.equal(overlap.elements.get('connection').textContent,'TELEMETRY CONNECTED');
+  console.log('PASS: stale successes and failures across pause and pagehide, overlapping suspensions, timeout and recovery.');
+
+  const screen=await harness({manual:true});
+  const read=id=>screen.elements.get(id).textContent;
+  const sample=screen.metrics();
+  sample.network={rx:null,tx:0};
+  sample.gpu={source:'Windows WDDM',utilization:0,memoryUsed:512,memoryTotal:512,sharedUsed:0,sharedTotal:2**30};
+  sample.cpuHistory=[{timestamp:sample.timestamp,value:20}];
+  sample.processes={available:true,cpu:Array(5).fill({name:'Editor',count:2,cpu:12.5})};
+  await screen.respond(sample);
+  assert.equal(read('cpu-trend'),'·'.repeat(29)+'▂');
+  assert.equal(read('download'),'-- KB/s');
+  assert.equal(read('upload'),'0.0 KB/s');
+  assert.equal(read('gpu'),'0');
+  assert.equal(read('gpu-temp'),'-- °C');
+  assert.equal(read('vram'),'100');
+  assert.equal(read('gpu-shared'),'SHARED 0.0 / 1.0 GiB');
+  assert.equal(screen.elements.get('gpu-shared').hidden,false);
+  assert.equal(screen.elements.get('top-cpu').children.length,4);
+  assert.match(read('top-cpu'),/Editor×212.5%/);
+  for(const [cpu,band] of [[24,'GRAZING'],[25,'WATCHFUL'],[79,'WATCHFUL'],[80,'BUSY']]){
+    await screen.advance(2000);
+    await screen.respond({...screen.metrics(),cpu});
+    assert.equal(read('entity-state'),band);
+  }
+  await screen.advance(2000);
+  await screen.respond({...screen.metrics(),cpu:null});
+  assert.equal(read('entity-state'),'DORMANT');
+  assert.equal(read('cpu'),'--');
+  assert.equal(read('top-cpu'),'Collector offline');
+  assert.equal(screen.elements.get('gpu-shared').hidden,true);
+
+  let draws=0,backgrounds=0;
+  screen.elements.get('alpaca').getContext().drawImage=()=>draws++;
+  const ambient=screen.elements.get('ambient');
+  ambient.getContext().clearRect=()=>backgrounds++;
+  function frame(time){
+    assert.equal(screen.frames.size,1,'only one animation loop');
+    const [[id,callback]]=screen.frames;
+    screen.frames.delete(id);
+    callback(time);
+  }
+  screen.listener.applyGeneralProperties({fps:120});
+  frame(100);frame(150);frame(170);
+  assert.equal(draws,2,'the host cannot raise the 15 FPS limit');
+  assert.equal(ambient.width,250,'half resolution background');
+  assert.equal(backgrounds,1);
+  frame(3000);
+  assert.equal(backgrounds,2);
+  screen.listener.applyUserProperties({motion:{value:false},ambient:{value:false}});
+  frame(3100);frame(3200);
+  assert.equal(ambient.width,1);
+  assert.equal(draws,4,'static mode draws once');
+  screen.listener.setPaused(true);
+  screen.event('window:pagehide');
+  screen.event('window:pageshow');
+  assert.equal(screen.frames.size,0,'restoring the page cannot override a host pause');
+  screen.listener.setPaused(false);
+  screen.listener.setPaused(false);
+  frame(3300);
+  console.log('PASS: sensor gaps, load bands, rankings, GPU memory, frame cap, background cache and animation suspension.');
 
   const requested=await harness(),ask=requested.elements.get('ask-alpaca');
   assert.equal(ask.disabled,false,'an explicit request need not wait for the automatic idle deadline');

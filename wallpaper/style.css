@@ -125,7 +125,15 @@ body.high-load #entity-state { color: var(--warning); }
 .spoken-report::before { content: ""; position: absolute; left: 0; top: 23px; bottom: 0; width: 2px; background: var(--line); }
 .spoken-report.latest { color: var(--speech); }
 .spoken-report.latest::before { background: var(--purple); }
-/* Keep 14px timestamp + 9px body gap in sync with alignReports() in app.js. */
+/* Reveal the new text only as the previous report makes room for it. */
+@media (prefers-reduced-motion: no-preference) {
+  .spoken-report.latest:not(:only-child) { animation: reveal-report .85s ease; }
+  @keyframes reveal-report {
+    from { clip-path: inset(0 0 100%); }
+    to { clip-path: inset(0); }
+  }
+}
+/* Keep 14px timestamp + 9px body gap in sync with alignReports() in report-view.js. */
 .spoken-report time { display: block; line-height: 14px; font-size: 10px; letter-spacing: .5px; color: var(--muted); }
 .spoken-report p { margin: 9px 0 0; font: 18px/1.5 "Segoe UI", sans-serif; letter-spacing: .1px; overflow-wrap: anywhere; }
 .spoken-report.latest p { font-size: 22px; }

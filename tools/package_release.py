@@ -2,24 +2,41 @@
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
+WEB_ASSETS = (
+    "style.css", "reports.js", "memory.js", "music.js", "telemetry.js",
+    "dashboard.js", "renderer.js", "report-view.js", "app.js",
+)
 FILES = [
     "README.md", "Start-Alpaca.cmd", "Launch-Alpaca.ps1",
     "Stop-Alpaca.cmd", "Stop-Alpaca.ps1", "collector.ps1",
     "Enable-Music.ps1", "music-service.ps1", "music-bridge.ps1", "music-player.ps1", "music-window.cs",
     "telemetry-extra.ps1", "telemetry-gpu.ps1", "gpu-adapters.cs", "campus-status.py",
-    "wallpaper/index.html", "wallpaper/style.css", "wallpaper/app.js",
-    "wallpaper/reports.js", "wallpaper/memory.js", "wallpaper/music.js", "wallpaper/project.json",
+    "wallpaper/index.html", "wallpaper/project.json",
+    *(f"wallpaper/{asset}" for asset in WEB_ASSETS),
     "output/dsa-quotes/quotes.json", "output/dsa-quotes/quotes.md",
     "output/dsa-quotes/quotes.csv", "output/dsa-quotes/review.json",
     "tools/sync_dsa_quotes.py", "tools/test-gpu.ps1", "tools/test-music-player.ps1", "tools/test-music-bridge.ps1",
+    "tools/test-collector-launch.ps1", "tools/test-network.ps1",
 ]
 
 
+def check_files() -> None:
+    for name in FILES:
+        if not (ROOT / name).is_file():
+            raise FileNotFoundError(name)
+    html = (ROOT / "wallpaper/index.html").read_text(encoding="utf-8")
+    assets = re.findall(r'<(?:link|script)\b[^>]*?\b(?:href|src)="([^"]+)"', html)
+    if tuple(assets) != WEB_ASSETS:
+        raise ValueError(f"Unexpected wallpaper assets or load order: {assets}")
+
+
 def build(version: int) -> Path:
+    check_files()
     prefix = f"Alpaca-Node-v{version}"
     target = ROOT / f"{prefix}.zip"
     if target.exists():
@@ -40,7 +57,7 @@ def build(version: int) -> Path:
             data = archive.read(f"{prefix}/{name}")
             assert hashlib.sha256(data).hexdigest() == details["sha256"], name
         html = archive.read(f"{prefix}/wallpaper/index.html").decode("utf-8")
-        for asset in ("style.css", "reports.js", "memory.js", "music.js", "app.js"):
+        for asset in WEB_ASSETS:
             assert asset in html and f"{prefix}/wallpaper/{asset}" in archive.namelist(), asset
     digest = hashlib.sha256(target.read_bytes()).hexdigest()
     target.with_suffix(".zip.sha256").write_text(f"{digest}  {target.name}\n", encoding="ascii")
@@ -50,8 +67,14 @@ def build(version: int) -> Path:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", type=int, required=True)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--version", type=int)
+    action.add_argument("--check", action="store_true", help="Validate the release files without writing a ZIP.")
     args = parser.parse_args()
-    if args.version < 1:
+    if args.check:
+        check_files()
+        print("PASS: release files and wallpaper asset order.")
+    elif args.version < 1:
         parser.error("version must be positive")
-    build(args.version)
+    else:
+        build(args.version)
